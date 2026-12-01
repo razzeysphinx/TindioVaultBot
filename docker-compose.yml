@@ -1,0 +1,97 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-tindiovault}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d tindiovault"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/tindiovault?schema=public
+      REDIS_URL: redis://redis:6379
+      ENABLE_LIVE_PAYMENTS: ${ENABLE_LIVE_PAYMENTS:-false}
+      ENABLE_LIVE_SUPPLIER_PURCHASES: ${ENABLE_LIVE_SUPPLIER_PURCHASES:-false}
+      SUPPLIER_ADAPTER_MODE: ${SUPPLIER_ADAPTER_MODE:-mock}
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/tindiovault?schema=public
+      REDIS_URL: redis://redis:6379
+      QUEUE_MODE: bullmq
+      ENABLE_LIVE_PAYMENTS: ${ENABLE_LIVE_PAYMENTS:-false}
+      ENABLE_LIVE_SUPPLIER_PURCHASES: ${ENABLE_LIVE_SUPPLIER_PURCHASES:-false}
+      SUPPLIER_ADAPTER_MODE: ${SUPPLIER_ADAPTER_MODE:-mock}
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.bot
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/tindiovault?schema=public
+      REDIS_URL: redis://redis:6379
+      QUEUE_MODE: bullmq
+      ENABLE_LIVE_PAYMENTS: ${ENABLE_LIVE_PAYMENTS:-false}
+      ENABLE_LIVE_SUPPLIER_PURCHASES: ${ENABLE_LIVE_SUPPLIER_PURCHASES:-false}
+      SUPPLIER_ADAPTER_MODE: ${SUPPLIER_ADAPTER_MODE:-mock}
+
+volumes:
+  postgres_data:
+  redis_data:

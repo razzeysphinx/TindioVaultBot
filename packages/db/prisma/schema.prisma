@@ -1,0 +1,445 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  OPS_MANAGER
+  SUPPORT_AGENT
+  ANALYST
+}
+
+enum MarkupType {
+  PERCENTAGE
+  FIXED_XTR
+  HYBRID
+}
+
+enum OrderSource {
+  BOT
+  MINIAPP
+}
+
+enum OrderStatus {
+  AWAITING_PAYMENT
+  EXPIRED
+  PAID_VERIFIED
+  FULFILLMENT_QUEUED
+  SUPPLIER_PROCESSING
+  FULFILLED
+  UNCERTAIN
+  FAILED
+  REFUND_REQUESTED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  VERIFIED
+  FAILED
+  REFUNDED
+}
+
+enum RefundStatus {
+  PENDING
+  APPROVED
+  PROCESSED
+  REJECTED
+  FAILED
+}
+
+enum SupplierAttemptStatus {
+  IN_FLIGHT
+  SUCCEEDED
+  DEFINITIVE_FAILURE
+  UNCERTAIN
+  RECONCILED_SUCCEEDED
+  RECONCILED_FAILED
+}
+
+enum SyncStatus {
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+enum TicketCategory {
+  GENERAL
+  PAYMENT
+  DELIVERY
+  REFUND
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum TicketSenderType {
+  CUSTOMER
+  ADMIN
+  SYSTEM
+}
+
+enum ActorType {
+  ADMIN
+  SYSTEM
+  BOT
+  WEBHOOK
+}
+
+enum ReportPeriodType {
+  DAILY
+  WEEKLY
+  MANUAL
+}
+
+model User {
+  id              String          @id @default(cuid())
+  telegramId      String          @unique
+  username        String?
+  firstName       String?
+  lastName        String?
+  languageCode    String?         @default("en")
+  acceptedTermsAt DateTime?
+  isBlocked       Boolean         @default(false)
+  blockReason     String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  cartItems       CartItem[]
+  orders          Order[]
+  refundRequests  RefundRequest[]
+  supportTickets  SupportTicket[]
+
+  @@index([username])
+}
+
+model AdminUser {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         AdminRole @default(ANALYST)
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
+model Category {
+  id          String    @id @default(cuid())
+  slug        String    @unique
+  name        String
+  description String?
+  icon        String?   @default("vault")
+  sortOrder   Int       @default(0)
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  products    Product[]
+
+  @@index([isActive, sortOrder])
+}
+
+model Product {
+  id                   String     @id @default(cuid())
+  sku                  String     @unique
+  supplierProductId    String     @unique
+  categoryId           String
+  category             Category   @relation(fields: [categoryId], references: [id])
+  title                String
+  slug                 String     @unique
+  shortDescription     String
+  description          String
+  deliveryInstructions String?
+  warrantyTerms        String?
+
+  supplierCostDecimal  Decimal    @db.Decimal(12, 4)
+  supplierCurrency     String     @default("USD")
+  supplierStock        Int        @default(0)
+  lowStockThreshold    Int        @default(5)
+
+  sellingPriceXtr      Int
+  markupType           MarkupType @default(PERCENTAGE)
+  markupPercentage     Decimal    @default(35.00) @db.Decimal(8, 2)
+  markupFixedXtr       Int        @default(0)
+
+  resaleAuthorized     Boolean    @default(false)
+  authorizedByAdminId  String?
+  authorizedAt         DateTime?
+  authorizationNote    String?
+
+  isActive             Boolean    @default(false)
+  isFeatured           Boolean    @default(false)
+  autoSyncPrice        Boolean    @default(true)
+  autoSyncStock        Boolean    @default(true)
+  lastSyncedAt         DateTime?
+  metadataJson         Json?
+
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
+
+  cartItems            CartItem[]
+  orderItems           OrderItem[]
+
+  @@index([categoryId, isActive, resaleAuthorized])
+  @@index([resaleAuthorized, isActive, isFeatured])
+}
+
+model CartItem {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantity  Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, productId])
+}
+
+model Order {
+  id                       String      @id @default(cuid())
+  orderNumber              String      @unique
+  userId                   String
+  user                     User        @relation(fields: [userId], references: [id])
+  status                   OrderStatus @default(AWAITING_PAYMENT)
+  source                   OrderSource @default(BOT)
+
+  totalXtr                 Int
+  xtrUsdPayoutRate         Decimal     @db.Decimal(10, 6)
+  estimatedGrossUsd        Decimal     @db.Decimal(12, 4)
+  estimatedSupplierCostUsd Decimal     @db.Decimal(12, 4)
+  estimatedProfitUsd       Decimal     @db.Decimal(12, 4)
+
+  realizedRevenueUsd       Decimal?    @db.Decimal(12, 4)
+  realizedSupplierCostUsd  Decimal?    @db.Decimal(12, 4)
+  realizedRefundUsd        Decimal?    @db.Decimal(12, 4)
+  realizedProfitUsd        Decimal?    @db.Decimal(12, 4)
+
+  invoicePayload           String      @unique
+  idempotencyKey           String      @unique
+  supplierOrderId          String?
+  failureReason            String?
+  requiresManualReview     Boolean     @default(false)
+  reviewedByAdminId        String?
+  reviewedAt               DateTime?
+  reviewNote               String?
+
+  paidAt                   DateTime?
+  fulfilledAt              DateTime?
+  refundedAt               DateTime?
+  createdAt                DateTime    @default(now())
+  updatedAt                DateTime    @updatedAt
+
+  items                    OrderItem[]
+  delivery                 OrderDelivery?
+  payments                 PaymentTransaction[]
+  refundRequests           RefundRequest[]
+  supplierAttempts         SupplierOrderAttempt[]
+  supportTickets           SupportTicket[]
+
+  @@index([userId, createdAt])
+  @@index([status, requiresManualReview])
+}
+
+model OrderItem {
+  id                   String   @id @default(cuid())
+  orderId              String
+  order                Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId            String
+  product              Product  @relation(fields: [productId], references: [id])
+  productTitleSnapshot String
+  skuSnapshot          String
+  quantity             Int
+  unitPriceXtr         Int
+  unitSupplierCostUsd  Decimal  @db.Decimal(12, 4)
+  lineTotalXtr         Int
+  createdAt            DateTime @default(now())
+
+  @@index([orderId])
+}
+
+model OrderDelivery {
+  id                 String    @id @default(cuid())
+  orderId            String    @unique
+  order              Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  encryptedPayload   String
+  encryptionIv       String
+  encryptionAuthTag  String
+  keyVersion         Int       @default(1)
+  deliverySummary    String
+  deliveredAt        DateTime  @default(now())
+  viewedByCustomerAt DateTime?
+}
+
+model PaymentTransaction {
+  id                        String        @id @default(cuid())
+  orderId                   String
+  order                     Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  provider                  String        @default("TELEGRAM_STARS")
+  currency                  String        @default("XTR")
+  amountXtr                 Int
+  status                    PaymentStatus @default(PENDING)
+  telegramPaymentChargeId   String        @unique
+  providerPaymentChargeId   String?
+  idempotencyKey            String        @unique
+  rawPayloadRedacted        Json?
+  verifiedAt                DateTime?
+  refundedAt                DateTime?
+  createdAt                 DateTime      @default(now())
+  updatedAt                 DateTime      @updatedAt
+
+  @@index([orderId, status])
+}
+
+model RefundRequest {
+  id                 String       @id @default(cuid())
+  orderId            String
+  order              Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  userId             String
+  user               User         @relation(fields: [userId], references: [id])
+  reason             String
+  status             RefundStatus @default(PENDING)
+  requestedXtr       Int
+  refundedXtr        Int?
+  telegramChargeId   String?
+  adminNote          String?
+  processedByAdminId String?
+  processedAt        DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  @@index([status, createdAt])
+}
+
+model SupplierOrderAttempt {
+  id               String                @id @default(cuid())
+  orderId          String
+  order            Order                 @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  attemptNumber    Int
+  idempotencyKey   String                @unique
+  status           SupplierAttemptStatus @default(IN_FLIGHT)
+  supplierOrderId  String?
+  httpStatus       Int?
+  errorCode        String?
+  errorMessage     String?
+  responseRedacted Json?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+
+  @@index([orderId, attemptNumber])
+}
+
+model SupplierSyncLog {
+  id                   String     @id @default(cuid())
+  adapterMode          String
+  status               SyncStatus @default(RUNNING)
+  productsSynced       Int        @default(0)
+  productsCreated      Int        @default(0)
+  productsUpdated      Int        @default(0)
+  stockAlertsTriggered Int        @default(0)
+  supplierBalanceUsd   Decimal?   @db.Decimal(12, 4)
+  errorMessage         String?
+  startedAt            DateTime   @default(now())
+  finishedAt           DateTime?
+
+  @@index([startedAt])
+}
+
+model SupportTicket {
+  id           String         @id @default(cuid())
+  ticketNumber String         @unique
+  userId       String
+  user         User           @relation(fields: [userId], references: [id])
+  orderId      String?
+  order        Order?         @relation(fields: [orderId], references: [id])
+  category     TicketCategory @default(GENERAL)
+  subject      String
+  status       TicketStatus   @default(OPEN)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  messages     TicketMessage[]
+
+  @@index([userId, status])
+}
+
+model TicketMessage {
+  id         String           @id @default(cuid())
+  ticketId   String
+  ticket     SupportTicket    @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  senderType TicketSenderType
+  senderId   String
+  body       String
+  createdAt  DateTime         @default(now())
+
+  @@index([ticketId, createdAt])
+}
+
+model BusinessSetting {
+  id                           String     @id @default("default")
+  brandName                    String     @default("TindioVault")
+  supportHandle                String     @default("@TindioVaultSupport")
+  termsVersion                 String     @default("2026-12-01")
+  termsText                    String
+  xtrUsdPayoutRate             Decimal    @default(0.013000) @db.Decimal(10, 6)
+  supplierFxToUsd              Decimal    @default(1.000000) @db.Decimal(10, 6)
+  defaultMarkupType            MarkupType @default(PERCENTAGE)
+  defaultMarkupPercentage      Decimal    @default(35.00) @db.Decimal(8, 2)
+  defaultMarkupFixedXtr        Int        @default(0)
+  minProfitMarginPct           Decimal    @default(12.00) @db.Decimal(8, 2)
+  maxAutoPriceSwingPct         Decimal    @default(25.00) @db.Decimal(8, 2)
+  monthlyHostingCostUsd        Decimal    @default(25.00) @db.Decimal(10, 2)
+  lowSupplierBalanceUsd        Decimal    @default(50.00) @db.Decimal(10, 2)
+  livePaymentsEnabled          Boolean    @default(false)
+  liveSupplierPurchasesEnabled Boolean    @default(false)
+  updatedByAdminId             String?
+  updatedAt                    DateTime   @updatedAt
+}
+
+model AuditLog {
+  id              String    @id @default(cuid())
+  actorType       ActorType
+  actorId         String
+  actorRole       String?
+  action          String
+  targetType      String
+  targetId        String
+  detailsRedacted Json?
+  ipAddress       String?
+  createdAt       DateTime  @default(now())
+
+  @@index([createdAt])
+  @@index([actorId, createdAt])
+}
+
+model BusinessReport {
+  id                   String           @id @default(cuid())
+  periodType           ReportPeriodType
+  periodStart          DateTime
+  periodEnd            DateTime
+  ordersCount          Int
+  fulfilledCount       Int
+  failedCount          Int
+  refundedCount        Int
+  grossXtr             Int
+  estimatedProfitUsd   Decimal          @db.Decimal(12, 4)
+  realizedProfitUsd    Decimal          @db.Decimal(12, 4)
+  hostingAllocationUsd Decimal          @db.Decimal(12, 4)
+  summaryJson          Json
+  createdAt            DateTime         @default(now())
+
+  @@index([periodType, createdAt])
+}

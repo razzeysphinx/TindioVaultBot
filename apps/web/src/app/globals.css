@@ -1,0 +1,52 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --border: #e2e8f0;
+  --accent-primary: #0f766e;
+  --accent-primary-hover: #0d625b;
+  --accent-text: #ffffff;
+  --status-verified: #047857;
+  --status-verified-bg: #ecfdf5;
+  --status-stars: #b45309;
+  --status-stars-bg: #fffbeb;
+  --status-danger: #be123c;
+  --status-danger-bg: #fff1f2;
+}
+
+/* Telegram Mini App theme variable bridge with high-contrast fallbacks */
+.tg-miniapp-shell {
+  --bg-canvas: var(--tg-theme-secondary-bg-color, #f8fafc);
+  --bg-surface: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #ffffff));
+  --bg-subtle: var(--tg-theme-secondary-bg-color, #f1f5f9);
+  --text-primary: var(--tg-theme-text-color, #0f172a);
+  --text-secondary: var(--tg-theme-subtitle-text-color, #475569);
+  --text-muted: var(--tg-theme-hint-color, #64748b);
+  --accent-primary: var(--tg-theme-button-color, #0f766e);
+  --accent-text: var(--tg-theme-button-text-color, #ffffff);
+  --border: rgba(15, 23, 42, 0.12);
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
