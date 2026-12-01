@@ -16,7 +16,9 @@ COPY tsconfig.base.json ./
 COPY packages ./packages
 COPY apps ./apps
 ENV NEXT_OUTPUT_STANDALONE=true
-RUN pnpm build
+RUN pnpm build && \
+    mkdir -p /app/prisma-engine && \
+    cp -L $(find /app/node_modules -name "libquery_engine-linux-musl-openssl-3.0.x.so.node" | head -n 1) /app/prisma-engine/libquery_engine-linux-musl-openssl-3.0.x.so.node
 
 FROM node:24-alpine AS runner
 WORKDIR /app
@@ -24,10 +26,12 @@ RUN apk add --no-cache openssl
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
+ENV PRISMA_QUERY_ENGINE_LIBRARY=/app/apps/web/.prisma/client/libquery_engine-linux-musl-openssl-3.0.x.so.node
 RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nextjs
 
 COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/static ./apps/web/.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/prisma-engine/ ./apps/web/.prisma/client/
 
 USER nextjs
 EXPOSE 3000

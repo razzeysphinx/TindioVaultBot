@@ -8,8 +8,8 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "build": "pnpm --filter @tindiovault/db build && pnpm --filter @tindiovault/core build && pnpm --filter @tindiovault/bot build && pnpm --filter @tindiovault/worker build && pnpm --filter @tindiovault/web build",
-    "build:packages": "pnpm --filter @tindiovault/db build && pnpm --filter @tindiovault/core build",
+    "build": "pnpm --filter @tindiovault/db build && pnpm --filter @tindiovault/core build && pnpm --filter @tindiovault/worker build && pnpm --filter @tindiovault/bot build && pnpm --filter @tindiovault/web build",
+    "build:packages": "pnpm --filter @tindiovault/db build && pnpm --filter @tindiovault/core build && pnpm --filter @tindiovault/worker build && pnpm --filter @tindiovault/bot build",
     "dev:web": "pnpm build:packages && pnpm --filter @tindiovault/web dev",
     "dev:bot": "pnpm build:packages && pnpm --filter @tindiovault/bot dev",
     "dev:worker": "pnpm build:packages && pnpm --filter @tindiovault/worker dev",
