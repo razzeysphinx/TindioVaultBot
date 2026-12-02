@@ -531,7 +531,7 @@ export function MiniAppShell() {
                 Authorized Digital Keys & Vouchers
               </h1>
               <p className="mt-1.5 text-sm text-ink-secondary">
-                Instant encrypted credential delivery verified after Telegram Stars settlement.
+                Encrypted digital credential delivery verified after Telegram Stars settlement.
               </p>
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button
@@ -769,7 +769,11 @@ export function MiniAppShell() {
                             <button
                               type="button"
                               aria-label={`Increase quantity for ${item.product.title}`}
-                              disabled={item.quantity >= item.stock}
+                              disabled={
+                                bootstrap.flags.isLiveSupplierMode
+                                  ? item.quantity >= 1
+                                  : !item.stockUnlimited && item.quantity >= item.stock
+                              }
                               onClick={() => updateCartQty(item.productId, item.quantity + 1)}
                               className="inline-flex h-10 w-10 items-center justify-center rounded-md hover:bg-surface disabled:opacity-40"
                             >
@@ -824,12 +828,22 @@ export function MiniAppShell() {
                       </div>
                     )}
 
+                    {bootstrap.flags.isLiveSupplierMode && (
+                      <div className="rounded-lg border border-hairline bg-subtle p-3 text-xs text-ink-secondary">
+                        Initial release supports one item (qty 1) per checkout. Your Telegram{" "}
+                        <span className="font-mono font-semibold text-ink">@username</span> is shared
+                        with the supplier strictly to fulfill your order (never passwords).
+                      </div>
+                    )}
+
                     <Button
                       className="w-full"
                       disabled={
                         busyAction === "checkout" ||
                         cart.hasUnavailable ||
-                        !bootstrap.user.acceptedTermsAt
+                        !bootstrap.user.acceptedTermsAt ||
+                        (bootstrap.flags.isLiveSupplierMode &&
+                          (cart.items.length !== 1 || cart.totalQuantity !== 1))
                       }
                       onClick={() => handleCheckout()}
                     >
@@ -910,6 +924,13 @@ export function MiniAppShell() {
                         ))}
                       </div>
 
+                      {order.status === "SUPPLIER_PROCESSING" && (
+                        <p className="rounded-lg bg-stars-bg px-3 py-2 text-xs text-stars">
+                          Manual supplier fulfillment in progress. You will be notified privately as
+                          soon as processing completes.
+                        </p>
+                      )}
+
                       {order.failureReason && (
                         <p className="rounded-lg bg-danger-bg px-3 py-2 text-xs text-danger">
                           {order.failureReason}
@@ -927,9 +948,13 @@ export function MiniAppShell() {
                             Reveal Key / Delivery
                           </Button>
                         )}
-                        {["FULFILLED", "FAILED", "UNCERTAIN", "PAID_VERIFIED"].includes(
-                          order.status
-                        ) &&
+                        {[
+                          "FULFILLED",
+                          "FAILED",
+                          "UNCERTAIN",
+                          "PAID_VERIFIED",
+                          "SUPPLIER_PROCESSING"
+                        ].includes(order.status) &&
                           order.refundRequests.length === 0 && (
                             <Button
                               variant="outline"
@@ -1107,9 +1132,18 @@ export function MiniAppShell() {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-mono text-xs text-ink-muted">{activeProduct.sku}</span>
-                <Badge variant={activeProduct.inStock ? "verified" : "danger"}>
-                  {activeProduct.inStock ? `${activeProduct.stock} in stock` : "Out of stock"}
-                </Badge>
+                <div className="flex items-center gap-1.5">
+                  <Badge variant={activeProduct.deliveryMode === "MANUAL" ? "stars" : "accent"}>
+                    {activeProduct.deliveryMode === "MANUAL" ? "🤝 Manual" : "⚡ Instant"}
+                  </Badge>
+                  <Badge variant={activeProduct.inStock ? "verified" : "danger"}>
+                    {activeProduct.inStock
+                      ? activeProduct.stockUnlimited
+                        ? "Unlimited"
+                        : `${activeProduct.stock} in stock`
+                      : "Out of stock"}
+                  </Badge>
+                </div>
               </div>
 
               <p className="text-sm leading-relaxed text-ink-secondary">
@@ -1129,31 +1163,49 @@ export function MiniAppShell() {
                 </p>
               )}
 
+              {bootstrap.flags.isLiveSupplierMode && (
+                <p className="rounded-lg border border-hairline bg-subtle p-2.5 text-xs text-ink-secondary">
+                  Privacy notice: your Telegram <span className="font-mono">@username</span> is
+                  shared with the supplier strictly for order delivery.
+                </p>
+              )}
+
               {activeProduct.inStock && (
                 <div className="flex items-center justify-between border-t border-hairline pt-3">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      aria-label="Decrease detail quantity"
-                      onClick={() => setDetailQty((q) => Math.max(1, q - 1))}
-                      className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-hairline"
-                    >
-                      <Minus className="h-4 w-4" />
-                    </button>
-                    <span className="min-w-[28px] text-center font-mono text-sm font-semibold tabular-nums">
-                      {detailQty}
+                  {!bootstrap.flags.isLiveSupplierMode ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-label="Decrease detail quantity"
+                        onClick={() => setDetailQty((q) => Math.max(1, q - 1))}
+                        className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-hairline"
+                      >
+                        <Minus className="h-4 w-4" />
+                      </button>
+                      <span className="min-w-[28px] text-center font-mono text-sm font-semibold tabular-nums">
+                        {detailQty}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase detail quantity"
+                        onClick={() =>
+                          setDetailQty((q) =>
+                            Math.min(
+                              activeProduct.stockUnlimited ? 10 : activeProduct.stock,
+                              Math.min(10, q + 1)
+                            )
+                          )
+                        }
+                        className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-hairline"
+                      >
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="font-mono text-xs font-semibold text-ink-secondary">
+                      Qty: 1 (single-unit release)
                     </span>
-                    <button
-                      type="button"
-                      aria-label="Increase detail quantity"
-                      onClick={() =>
-                        setDetailQty((q) => Math.min(activeProduct.stock, Math.min(10, q + 1)))
-                      }
-                      className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-hairline"
-                    >
-                      <Plus className="h-4 w-4" />
-                    </button>
-                  </div>
+                  )}
                   <div className="text-right">
                     <p className="text-xs text-ink-muted">Total</p>
                     <p className="font-mono text-lg font-semibold text-ink tabular-nums">
@@ -1342,9 +1394,18 @@ function ProductCard({
             <span className="font-mono text-[11px] font-medium uppercase text-ink-muted">
               {product.category.name}
             </span>
-            <Badge variant={product.inStock ? "verified" : "danger"}>
-              {product.inStock ? `${product.stock} left` : "Out"}
-            </Badge>
+            <div className="flex items-center gap-1">
+              <Badge variant={product.deliveryMode === "MANUAL" ? "stars" : "neutral"}>
+                {product.deliveryMode === "MANUAL" ? "Manual" : "Instant"}
+              </Badge>
+              <Badge variant={product.inStock ? "verified" : "danger"}>
+                {product.inStock
+                  ? product.stockUnlimited
+                    ? "Unlimited"
+                    : `${product.stock} left`
+                  : "Out"}
+              </Badge>
+            </div>
           </div>
           <button
             type="button"

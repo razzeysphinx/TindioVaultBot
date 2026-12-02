@@ -1,9 +1,25 @@
 import { z } from "zod";
+import { resolveStockLaraCredentials } from "../supplier/credentials.js";
 
 const booleanString = z
   .enum(["true", "false"])
   .default("false")
   .transform((v) => v === "true");
+
+const FORBIDDEN_PROD_BOT_TOKENS = new Set([
+  "0000000000:REPLACE_WITH_DEV_BOT_TOKEN"
+]);
+
+const FORBIDDEN_PROD_SECRETS = new Set([
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "dev-only-admin-session-secret-replace-before-production-0001",
+  "replace-with-64-char-random-admin-session-secret-for-dev-only",
+  "dev-webhook-secret-change-me-123456",
+  "replace-with-32-plus-char-random-webhook-secret",
+  "dev-supplier-webhook-secret-123456",
+  "replace-with-32-plus-char-supplier-webhook-secret",
+  "ChangeMe!DevOnly123"
+]);
 
 const envSchema = z
   .object({
@@ -17,13 +33,19 @@ const envSchema = z
     ENABLE_LIVE_SUPPLIER_PURCHASES: booleanString,
     SUPPLIER_ADAPTER_MODE: z.enum(["mock", "http"]).default("mock"),
     SUPPLIER_API_DOCS_VERIFIED: booleanString,
+    SUPPLIER_CONNECTION_CODE: z.string().default(""),
+    SUPPLIER_CURRENCY: z.enum(["", "USD"]).default(""),
+    SUPPLIER_BALANCE_JSON_PATH: z.string().default(""),
+    SUPPLIER_LIVE_CONTRACT_CONFIRMED: booleanString,
+    SUPPLIER_CATALOG_COMPLETE_CONFIRMED: booleanString,
+    SUPPLIER_MAX_CATALOG_AGE_SECONDS: z.coerce.number().int().min(60).max(1800).default(600),
 
     DATABASE_URL: z
       .string()
       .min(1)
-      .default("postgresql://postgres:postgres@localhost:5432/tindiovault?schema=public"),
+      .default("postgresql://postgres:postgres@127.0.0.1:5432/tindiovault?schema=public"),
     DIRECT_URL: z.string().optional(),
-    REDIS_URL: z.string().default("redis://localhost:6379"),
+    REDIS_URL: z.string().default("redis://127.0.0.1:6379"),
     QUEUE_MODE: z.enum(["inline", "bullmq"]).default("inline"),
 
     BOT_TOKEN: z
@@ -66,11 +88,40 @@ const envSchema = z
     DEFAULT_LOW_SUPPLIER_BALANCE_USD: z.coerce.number().nonnegative().default(50.0)
   })
   .superRefine((env, ctx) => {
+    if (env.SUPPLIER_CONNECTION_CODE.trim() || env.SUPPLIER_ADAPTER_MODE === "http") {
+      try {
+        resolveStockLaraCredentials({
+          connectionCode: env.SUPPLIER_CONNECTION_CODE,
+          baseUrl: env.SUPPLIER_API_BASE_URL,
+          apiKey: env.SUPPLIER_API_KEY
+        });
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["SUPPLIER_CONNECTION_CODE"],
+          message: "Invalid or conflicting Stock Lara credential configuration"
+        });
+      }
+    }
+
     if (env.NODE_ENV === "production" && env.ALLOW_DEV_INITDATA_BYPASS) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["ALLOW_DEV_INITDATA_BYPASS"],
         message: "ALLOW_DEV_INITDATA_BYPASS cannot be enabled in production"
+      });
+    }
+
+    if (
+      env.ENABLE_LIVE_PAYMENTS &&
+      (!env.ENABLE_LIVE_SUPPLIER_PURCHASES ||
+        env.SUPPLIER_ADAPTER_MODE !== "http" ||
+        env.QUEUE_MODE !== "bullmq")
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["ENABLE_LIVE_PAYMENTS"],
+        message: "Live payments require verified live supplier mode and durable queue"
       });
     }
 
@@ -90,40 +141,114 @@ const envSchema = z
           message: "ENABLE_LIVE_SUPPLIER_PURCHASES requires SUPPLIER_ADAPTER_MODE=http"
         });
       }
-      if (!env.SUPPLIER_API_BASE_URL || !env.SUPPLIER_API_KEY) {
+      if (
+        !env.SUPPLIER_CONNECTION_CODE &&
+        (!env.SUPPLIER_API_BASE_URL || !env.SUPPLIER_API_KEY)
+      ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ["SUPPLIER_API_BASE_URL"],
-          message: "Live supplier mode requires SUPPLIER_API_BASE_URL and SUPPLIER_API_KEY"
+          path: ["SUPPLIER_CONNECTION_CODE"],
+          message:
+            "Configure supplier credentials using a connection code or URL/key pair"
+        });
+      }
+      if (
+        !env.SUPPLIER_LIVE_CONTRACT_CONFIRMED ||
+        env.SUPPLIER_CURRENCY !== "USD" ||
+        !env.SUPPLIER_BALANCE_JSON_PATH ||
+        !env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["SUPPLIER_LIVE_CONTRACT_CONFIRMED"],
+          message:
+            "Live supplier mode requires a verified contract, currency, balance path and complete catalog"
         });
       }
     }
 
     const isNextBuildPhase = process.env.NEXT_PHASE === "phase-production-build";
 
-    if (
-      !isNextBuildPhase &&
-      env.NODE_ENV === "production" &&
-      env.DELIVERY_ENCRYPTION_KEY ===
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["DELIVERY_ENCRYPTION_KEY"],
-        message: "Default dev DELIVERY_ENCRYPTION_KEY is forbidden in production"
-      });
-    }
+    if (!isNextBuildPhase && env.NODE_ENV === "production") {
+      if (FORBIDDEN_PROD_SECRETS.has(env.DELIVERY_ENCRYPTION_KEY)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["DELIVERY_ENCRYPTION_KEY"],
+          message: "Default dev DELIVERY_ENCRYPTION_KEY is forbidden in production"
+        });
+      }
 
-    if (
-      !isNextBuildPhase &&
-      env.NODE_ENV === "production" &&
-      env.ADMIN_SESSION_SECRET.startsWith("dev-only-")
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["ADMIN_SESSION_SECRET"],
-        message: "Default dev ADMIN_SESSION_SECRET is forbidden in production"
-      });
+      if (
+        FORBIDDEN_PROD_SECRETS.has(env.ADMIN_SESSION_SECRET) ||
+        env.ADMIN_SESSION_SECRET.startsWith("dev-only-")
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["ADMIN_SESSION_SECRET"],
+          message: "Default dev ADMIN_SESSION_SECRET is forbidden in production"
+        });
+      }
+
+      if (
+        FORBIDDEN_PROD_SECRETS.has(env.TELEGRAM_WEBHOOK_SECRET) ||
+        env.TELEGRAM_WEBHOOK_SECRET.startsWith("dev-")
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["TELEGRAM_WEBHOOK_SECRET"],
+          message: "Default TELEGRAM_WEBHOOK_SECRET is forbidden in production"
+        });
+      }
+
+      if (
+        FORBIDDEN_PROD_SECRETS.has(env.SUPPLIER_WEBHOOK_SECRET) ||
+        env.SUPPLIER_WEBHOOK_SECRET.startsWith("dev-")
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["SUPPLIER_WEBHOOK_SECRET"],
+          message: "Default SUPPLIER_WEBHOOK_SECRET is forbidden in production"
+        });
+      }
+
+      if (FORBIDDEN_PROD_SECRETS.has(env.ADMIN_SEED_PASSWORD)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["ADMIN_SEED_PASSWORD"],
+          message: "Default ADMIN_SEED_PASSWORD is forbidden in production"
+        });
+      }
+
+      if (
+        FORBIDDEN_PROD_BOT_TOKENS.has(env.BOT_TOKEN) ||
+        /replace_with/i.test(env.BOT_TOKEN) ||
+        !/^\d{6,14}:[A-Za-z0-9_-]{25,}$/.test(env.BOT_TOKEN)
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["BOT_TOKEN"],
+          message: "BOT_TOKEN must be a valid non-placeholder Telegram bot token in production"
+        });
+      }
+
+      if (
+        !env.NEXT_PUBLIC_APP_URL.startsWith("https://") ||
+        !env.NEXT_PUBLIC_MINIAPP_URL.startsWith("https://")
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["NEXT_PUBLIC_APP_URL"],
+          message: "NEXT_PUBLIC_APP_URL and NEXT_PUBLIC_MINIAPP_URL must use HTTPS in production"
+        });
+      }
+
+      if (!/^rediss?:\/\/.+/.test(env.REDIS_URL)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["REDIS_URL"],
+          message: "REDIS_URL must be a valid redis:// or rediss:// URI in production"
+        });
+      }
     }
   });
 
@@ -132,7 +257,15 @@ export type AppEnv = z.infer<typeof envSchema>;
 let cachedEnv: AppEnv | null = null;
 
 export function parseEnv(rawEnv: Record<string, string | undefined> = process.env): AppEnv {
-  return envSchema.parse(rawEnv);
+  const result = envSchema.safeParse(rawEnv);
+  if (!result.success) {
+    // Emit only variable names and validation messages — never expose raw env values.
+    const summary = result.error.issues
+      .map((issue) => `${issue.path.join(".") || "ENV"}: ${issue.message}`)
+      .join("; ");
+    throw new Error(`Environment validation failed: ${summary}`);
+  }
+  return result.data;
 }
 
 export function getEnv(): AppEnv {

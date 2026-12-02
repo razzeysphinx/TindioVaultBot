@@ -18,7 +18,11 @@ export async function GET(req: NextRequest) {
       enableLivePayments: env.ENABLE_LIVE_PAYMENTS,
       enableLiveSupplierPurchases: env.ENABLE_LIVE_SUPPLIER_PURCHASES,
       supplierAdapterMode: env.SUPPLIER_ADAPTER_MODE,
-      supplierApiDocsVerified: env.SUPPLIER_API_DOCS_VERIFIED
+      supplierApiDocsVerified: env.SUPPLIER_API_DOCS_VERIFIED,
+      supplierLiveContractConfirmed: env.SUPPLIER_LIVE_CONTRACT_CONFIRMED,
+      supplierCatalogCompleteConfirmed: env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED,
+      supplierCurrency: env.SUPPLIER_CURRENCY || "UNCONFIRMED",
+      queueMode: env.QUEUE_MODE
     }
   });
 }
@@ -47,27 +51,67 @@ export async function PATCH(req: NextRequest) {
   try {
     const body = updateSettingsSchema.parse(await req.json());
     const env = getEnv();
-
-    if (body.livePaymentsEnabled && !env.ENABLE_LIVE_PAYMENTS) {
-      return jsonError(
-        400,
-        "ENV_GATE_LOCKED",
-        "Cannot enable live payments while ENABLE_LIVE_PAYMENTS=false in environment"
-      );
-    }
-
-    if (
-      body.liveSupplierPurchasesEnabled &&
-      (!env.ENABLE_LIVE_SUPPLIER_PURCHASES || !env.SUPPLIER_API_DOCS_VERIFIED)
-    ) {
-      return jsonError(
-        400,
-        "ENV_GATE_LOCKED",
-        "Cannot enable live supplier purchases while ENABLE_LIVE_SUPPLIER_PURCHASES=false or SUPPLIER_API_DOCS_VERIFIED=false"
-      );
-    }
-
     const prisma = getPrisma();
+    const current = await prisma.businessSetting.findUnique({ where: { id: "default" } });
+
+    const nextLiveSupplier =
+      body.liveSupplierPurchasesEnabled ?? current?.liveSupplierPurchasesEnabled ?? false;
+    const nextFx = body.supplierFxToUsd ?? Number(current?.supplierFxToUsd ?? 1);
+
+    if (body.liveSupplierPurchasesEnabled) {
+      if (
+        !env.ENABLE_LIVE_SUPPLIER_PURCHASES ||
+        !env.SUPPLIER_API_DOCS_VERIFIED ||
+        !env.SUPPLIER_LIVE_CONTRACT_CONFIRMED ||
+        !env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED ||
+        env.SUPPLIER_CURRENCY !== "USD" ||
+        env.SUPPLIER_ADAPTER_MODE !== "http" ||
+        nextFx !== 1
+      ) {
+        return jsonError(
+          400,
+          "ENV_GATE_LOCKED",
+          "Cannot enable live supplier purchases until all environment gates, verified contract, USD currency, and FX=1 are satisfied"
+        );
+      }
+    }
+
+    if (body.livePaymentsEnabled) {
+      if (
+        !env.ENABLE_LIVE_PAYMENTS ||
+        !env.ENABLE_LIVE_SUPPLIER_PURCHASES ||
+        !nextLiveSupplier ||
+        env.SUPPLIER_ADAPTER_MODE !== "http" ||
+        env.QUEUE_MODE !== "bullmq" ||
+        !env.SUPPLIER_API_DOCS_VERIFIED ||
+        !env.SUPPLIER_LIVE_CONTRACT_CONFIRMED ||
+        !env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED ||
+        env.SUPPLIER_CURRENCY !== "USD" ||
+        nextFx !== 1
+      ) {
+        return jsonError(
+          400,
+          "ENV_GATE_LOCKED",
+          "Cannot enable live payments while any supplier, queue, or environment safety gate is false"
+        );
+      }
+
+      const lastSync = await prisma.supplierSyncLog.findFirst({
+        where: { adapterMode: "http", status: "SUCCEEDED" },
+        orderBy: { startedAt: "desc" }
+      });
+      if (
+        !lastSync?.finishedAt ||
+        Date.now() - lastSync.finishedAt.getTime() > env.SUPPLIER_MAX_CATALOG_AGE_SECONDS * 1000
+      ) {
+        return jsonError(
+          400,
+          "CATALOG_STALE",
+          "Cannot enable live payments without a fresh succeeded live catalog sync"
+        );
+      }
+    }
+
     const updated = await prisma.businessSetting.update({
       where: { id: "default" },
       data: {

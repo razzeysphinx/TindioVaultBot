@@ -34,5 +34,15 @@
 - [x] E2E Playwright tests: Mini App & Admin flows, unauthorized access boundaries, and responsive viewport verification across `390px`, `768px`, and `1280px` (`tests/e2e/platform.e2e.spec.ts`)
 
 ## Phase 6: Deployment Configs & Final Verification
-- [x] Create `Dockerfile.web`, `Dockerfile.bot`, `Dockerfile.worker`, `docker-compose.yml`, `.github/workflows/ci.yml`, `railway.json`, `apps/web/vercel.json`, backup & rollback docs in `README.md`
+- [x] Create `Dockerfile.web`, `Dockerfile.bot`, `Dockerfile.worker`, `docker-compose.yml`, `.github/workflows/ci.yml`, `railway.json`, `railway.worker.json`, `apps/web/vercel.json`, backup & rollback docs in `README.md`
 - [x] Run full `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, and `pnpm test:e2e` cleanly
+
+## Phase 7: Stock Lara Live Integration Hardening (Phase 2)
+- [x] Add `packages/core/src/supplier/credentials.ts`, `stock-lara-adapter.ts` (`/products`, `/balance`, `/purchase`, `/order/:id`, `/changes`), extended `redactSecrets()`, fail-closed `env.ts` checks, and `scripts/stock-lara-probe.mjs`
+- [x] Create Prisma migration `0002_stock_lara_phase2` (`DeliveryMode`, `SupplierSource`, `supplierStockUnlimited`, `supplierDeleted`, nullable `supplierOrderId`, `SupplierSyncCursor`, `FulfillmentOutbox`, `DeliveryNotification`, `DuplicatePaymentReview`, `WorkerHeartbeat`), multi-migration PGlite runner, and `seedProductionBaseline`
+- [x] Harden `CatalogService`, `CartService`, `OrderService` (customer-scoped SHA-256 idempotency + P2002 race handling), `PaymentService` (fail-closed `isLivePaymentsEnabled` + outbox + distinct charge review), `FulfillmentService`, and `RefundService` (blocking pending/uncertain approvals + `UNCERTAIN` Telegram refund protection + multi-item override)
+- [x] Upgrade `apps/worker` with Redis `SET NX PX` locks, distributed Redis supplier rate-limit lease, `FulfillmentOutbox` drain, 60s attempt-free stranded order recovery, private `DeliveryNotification` sender (`protect_content: true`), 30s `/changes` poller, and `WorkerHeartbeat`
+- [x] Update `apps/bot`, Mini App (`/miniapp`), Admin Dashboard (`/admin`), API routes (`/api/health`, `/api/supplier/webhook`, `/api/telegram/webhook`, admin/miniapp routes), `.github/workflows/ci.yml`, and `docker-compose.yml` (`127.0.0.1` DB/Redis bindings)
+- [x] Add `tests/unit/stock-lara-adapter.test.ts` and expand unit, PGlite integration, Redis/BullMQ integration, and Playwright E2E coverage
+- [x] Create `STOCK_LARA_INTEGRATION.md`, `AUDIT.md`, and update `AGENTS.md`, `ARCHITECTURE.md`, `DESIGN.md`, `TASKS.md`, `README.md`
+- [ ] Operator Sign-Off (Outside Scope — Live Flags Remain Disabled): Rotate credentials, run read-only `scripts/stock-lara-probe.mjs`, verify initial live `http` sync & balance, and execute GO/NO-GO launch checklist in `STOCK_LARA_INTEGRATION.md`

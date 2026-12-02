@@ -24,18 +24,18 @@ flowchart LR
 
     CORE --> SUP{"SupplierAdapter\n(Mode Gate)"}
     SUP -->|Default: mock| MOCK["MockStockLaraAdapter\nDeterministic Dev/Test"]
-    SUP -->|Gated: live + verified docs| LIVE["HttpStockLaraAdapter\nAuthorized Stock Lara API"]
+    SUP -->|Gated: http + verified config| LIVE["StockLaraAdapter\nAuthorized Stock Lara API"]
 ```
 
 ## 2. Monorepo Layout
 
 | Workspace | Responsibility |
 |---|---|
-| `packages/db` | Prisma schema (`postgresql`), SQL migrations, encrypted delivery field helpers (AES-256-GCM), deterministic seed script, PGlite local/test PostgreSQL harness. |
-| `packages/core` | Environment validation (`zod`), secret redaction, Telegram `initData` HMAC-SHA256 verification, Admin RBAC & auth, `SupplierAdapter` contract (`MockStockLaraAdapter` + gated `HttpStockLaraAdapter`), pricing & profitability engine, domain services (`CatalogService`, `OrderService`, `PaymentService`, `FulfillmentService`, `RefundService`, `SupportService`, `AnalyticsService`). |
-| `apps/bot` | `grammY` bot handling `/start`, main menu, inline catalog/categories/search, checkout with Telegram Stars (`XTR`), `pre_checkout_query` validation, `successful_payment` idempotent recording, order history/tracking, automated encrypted credential delivery, `/support`, `/paysupport`, `/terms`, refund requests, and admin alerts. |
-| `apps/worker` | `BullMQ` workers and repeatable schedulers for catalog sync, stock monitoring, guarded price updates, fulfillment execution, uncertain-order reconciliation, low-balance alerting, and periodic business reports. |
-| `apps/web` | `Next.js` App Router application serving `/miniapp` (Telegram Mini App storefront), `/admin` (Admin Dashboard), and `/api/*` endpoints (`/api/health`, `/api/miniapp/*`, `/api/admin/*`, `/api/telegram/webhook`, `/api/supplier/webhook`). |
+| `packages/db` | Prisma schema (`postgresql`), SQL migrations (`0001_init`, `0002_stock_lara_phase2`), AES-256-GCM delivery encryption, deterministic baseline & dev seeding, PGlite multi-migration test harness. |
+| `packages/core` | Environment validation (`zod` + credential decode check), secret redaction (`conn_`, `sk_`, `larastock.store`, `codes`), Telegram `initData` HMAC-SHA256 verification, Admin RBAC & auth, `SupplierAdapter` contract (`MockStockLaraAdapter` + `StockLaraAdapter` + legacy unverified `HttpStockLaraAdapter` stub), `resolveStockLaraCredentials`, pricing/profitability engine, and domain services (`CatalogService`, `CartService`, `OrderService`, `PaymentService`, `FulfillmentService`, `RefundService`, `SupportService`, `AnalyticsService`). |
+| `apps/bot` | `grammY` bot (private chat guard, `/start`, main menu, inline catalog/categories/search with `Unlimited`/`Instant`/`Manual` display, single-unit live checkout UI, `pre_checkout_query` validation, `successful_payment` + outbox dispatch, `protect_content: true` private credential delivery, `/support`, `/paysupport`, `/terms`, refunds, allowlisted `/sync` & `/supplierbalance`). |
+| `apps/worker` | `BullMQ` workers, Redis `SET NX PX` lease locks, distributed Redis rate limiting (`rate-limit:stock-lara`), 10s `FulfillmentOutbox` drain, 60s attempt-free stranded order recovery, 15s private `DeliveryNotification` delivery with 403 backoff, 30s `/changes` cursor polling, 5m catalog sync, 30s reconciliation sweep, 20s `WorkerHeartbeat`, and daily reports. |
+| `apps/web` | `Next.js` App Router serving `/miniapp`, `/admin`, and `/api/*` (`/api/health` with minimal public liveness + authenticated diagnostic readiness, `/api/miniapp/*`, `/api/admin/*`, `/api/telegram/webhook`, `/api/supplier/webhook` rejected in live `http` polling-first mode). |
 
 ## 3. Payment & Fulfillment State Machine
 
@@ -43,32 +43,32 @@ A core financial invariant of TindioVault is **Payment-Before-Supplier**: no ord
 
 ```mermaid
 stateDiagram-v2
-    [*] --> AWAITING_PAYMENT: Checkout created (stock + resaleAuthorized verified)
-    AWAITING_PAYMENT --> EXPIRED: Invoice timeout / user canceled
-    AWAITING_PAYMENT --> PAID_VERIFIED: successful_payment verified (atomic idempotent tx)
-    PAID_VERIFIED --> FULFILLMENT_QUEUED: Enqueue BullMQ fulfillment job
-    FULFILLMENT_QUEUED --> SUPPLIER_PROCESSING: Lock acquired + idempotencyKey assigned
-    SUPPLIER_PROCESSING --> FULFILLED: Supplier returned delivery payload (encrypted at rest)
-    SUPPLIER_PROCESSING --> UNCERTAIN: Ambiguous network/5xx error (DO NOT AUTO-RETRY PURCHASE)
-    SUPPLIER_PROCESSING --> FAILED: Definitive supplier rejection (e.g. out-of-stock)
-    UNCERTAIN --> FULFILLED: Reconciliation confirmed order fulfilled
-    UNCERTAIN --> FAILED: Reconciliation confirmed supplier never accepted order
-    FULFILLED --> REFUND_REQUESTED: Customer requested refund
-    FAILED --> REFUND_REQUESTED: Auto/operator refund initiated
-    REFUND_REQUESTED --> REFUNDED: refundStarPayment succeeded + profit updated
+    [*] --> AWAITING_PAYMENT: Checkout created (idempotent + auth + stock + USD verified)
+    AWAITING_PAYMENT --> EXPIRED: expiresAt invoice window elapsed
+    AWAITING_PAYMENT --> PAID_VERIFIED: Payment settled while live gate paused (hold for review)
+    AWAITING_PAYMENT --> FULFILLMENT_QUEUED: successful_payment verified + FulfillmentOutbox written
+    FULFILLMENT_QUEUED --> SUPPLIER_PROCESSING: Atomic CAS claim + IN_FLIGHT SupplierOrderAttempt
+    SUPPLIER_PROCESSING --> FULFILLED: Instant completed (codes encrypted + DeliveryNotification)
+    SUPPLIER_PROCESSING --> SUPPLIER_PROCESSING: Supplier returned pending_manual (reconcile /order/:id)
+    SUPPLIER_PROCESSING --> UNCERTAIN: 429/5xx/timeout/unrecognized (AUTO-RETRY BLOCKED)
+    SUPPLIER_PROCESSING --> FAILED: Definitive supplier error (Insufficient balance / Not enough stock)
+    UNCERTAIN --> FULFILLED: /order/:id confirmed completed + codes
+    UNCERTAIN --> FAILED: Verified failure / operator resolution
+    FULFILLED --> REFUND_REQUESTED: Customer refund request (blocked if UNCERTAIN/SUPPLIER_PROCESSING)
+    FAILED --> REFUND_REQUESTED: Operator/customer refund initiated
+    REFUND_REQUESTED --> REFUNDED: Atomic PROCESSING claim + Telegram Stars refund succeeded
 ```
 
-### Duplicate Payment & Uncertain Order Guarantees
+### Duplicate Payment, Outbox & Uncertain Order Guarantees
 
-1. **Duplicate Payment Protection:** `PaymentTransaction.telegramPaymentChargeId` and `idempotencyKey` are `UNIQUE` in PostgreSQL. Re-delivered `successful_payment` updates hit the existing verified transaction inside `prisma.$transaction` and return idempotently without creating a second order or second fulfillment job.
-2. **No Blind Retry on Uncertain Purchases:** If placing a supplier order encounters an ambiguous failure (timeout, HTTP 502/503/504, socket reset), the order is marked `UNCERTAIN` with `OrderAttempt` recording the ambiguous result. Automatic purchase retries are blocked unless `supplierAdapter.supportsIdempotentCreate()` guarantees server-side deduplication AND reconciliation (`reconcileOrder`) checks the supplier status first. Otherwise, operators review it in `/admin/orders` (Failed & Uncertain Order Review).
+1. **Duplicate Payment Protection & Distinct Charge Review:** `PaymentTransaction.telegramPaymentChargeId` and `idempotencyKey` are `UNIQUE` in PostgreSQL. Identical charge replays return idempotently; distinct charge IDs arriving against an already-claimed order create a `DuplicatePaymentReview` record and audit log without double-fulfillment.
+2. **Fail-Closed `FulfillmentOutbox` & Stranded Recovery:** Verified live-ready payments insert a `FulfillmentOutbox` row inside the payment transaction. A 10s worker sweep dispatches queued jobs, while a 60s stranded-order sweep ONLY recovers `FULFILLMENT_QUEUED` orders older than 60s that have **zero** `SupplierOrderAttempt` rows (`UNCERTAIN` and `IN_FLIGHT` orders are never touched).
+3. **No Blind Retry on Uncertain Purchases or Refunds:** Ambiguous supplier calls or Telegram `refundStarPayment` calls transition to `UNCERTAIN`, blocking automatic retries. Note that instant `POST /purchase` responses without an `order_id` (`supplierOrderId: null`) cannot be reconciled by `/order/:id` if a crash occurs mid-flight; operator manual portal verification is required (`STOCK_LARA_INTEGRATION.md`).
 
 ## 4. Stock Lara Supplier Integration Layer
 
-Because no official public Stock Lara REST specification exists in this repository or public developer portals:
-- **Zero Invented Endpoints:** `HttpStockLaraAdapter` refuses to invent undocumented endpoints or response schemas. It requires explicit configuration (`SUPPLIER_API_BASE_URL`, `SUPPLIER_API_KEY`, `SUPPLIER_API_DOCS_VERIFIED=true`, `ENABLE_LIVE_SUPPLIER_PURCHASES=true`) and an adapter implementation mapped directly from the operator's authorized Stock Lara API documentation.
-- **Full Contract Simulation:** `MockStockLaraAdapter` implements the complete `SupplierAdapter` contract (`authenticate`, `getBalance`, `listProducts`, `getProductStock`, `createOrder`, `getOrderStatus`, `verifyWebhookSignature`, `reconcileOrder`) with configurable failure modes (out-of-stock, rate-limit `429`, outage `503`, ambiguous timeout) so every resilience and reconciliation path is tested end-to-end.
-- **Token-Bucket Rate Limiter & Circuit Breaker:** Guards all supplier API calls against burst throttling and trips on consecutive upstream outages.
+- **Verified Live Client (`StockLaraAdapter`):** Implements `GET /products`, `GET /balance` (strict `SUPPLIER_BALANCE_JSON_PATH` dot traversal), `POST /purchase` (`qty: 1`, `@username` `buyer_info`, pre-purchase `your_price <= expectedMaxUnitCostUsd` check), `GET /order/:id`, and `GET /changes?since=<cursor>`. Protected by `resolveStockLaraCredentials` (`https://larastock.store/<merchant-path>`), Redis distributed RPS coordination, token-bucket fallback, 5-failure circuit breaker, redirect blocks, 2 MB response caps, and full secret redaction.
+- **Simulation & Polling Authoritativeness:** `MockStockLaraAdapter` remains the default (`SUPPLIER_ADAPTER_MODE=mock`). Incoming supplier webhooks return `403` when `SUPPLIER_ADAPTER_MODE=http` because webhook signing is not confirmed by Stock Lara documentation; cursor polling (`/changes` every 30s) and reconciliation sweeps (`/order/:id` every 30s) are authoritative.
 
 ## 5. Resale Authorization & Safe Pricing Engine
 

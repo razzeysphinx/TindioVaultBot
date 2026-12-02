@@ -7,7 +7,17 @@ const VIEWPORTS = [
 ];
 
 test.describe("TindioVault End-to-End Platform Verification", () => {
-  test("blocks unauthenticated admin and Mini App API access", async ({ page, request }) => {
+  test("blocks unauthenticated admin and Mini App API access and keeps /api/health minimal", async ({
+    page,
+    request
+  }) => {
+    const healthRes = await request.get("/api/health");
+    expect(healthRes.status()).toBe(200);
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
+    expect(healthJson.ok).toBe(true);
+    expect(healthJson).not.toHaveProperty("supplierAdapter");
+    expect(healthJson).not.toHaveProperty("environment");
+
     const adminApi = await request.get("/api/admin/overview");
     expect(adminApi.status()).toBe(401);
 
@@ -32,13 +42,16 @@ test.describe("TindioVault End-to-End Platform Verification", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/miniapp");
 
-    // Verify storefront loads and hides unauthorized product
+    // Verify storefront loads, renders delivery badges, and hides unauthorized product
     await expect(page.getByText("Authorized Digital Keys & Vouchers")).toBeVisible();
     await page.getByRole("button", { name: /^Catalog$/i }).click();
     await expect(page.getByText("JetBrains All Products Pack — 1 Month Voucher")).toBeVisible();
+    await expect(page.getByText("Instant").first()).toBeVisible();
     await expect(page.getByText("Unverified Supplier SKU")).toHaveCount(0);
 
-    // Search filter
+    // Search empty state & filter
+    await page.getByLabel("Search products").fill("NO_SUCH_PRODUCT_XYZ");
+    await expect(page.getByText("No verified products found")).toBeVisible();
     await page.getByLabel("Search products").fill("JetBrains");
     await expect(page.getByText("Privacy Shield VPN Plus — 3 Month Key")).toHaveCount(0);
     await expect(page.getByText("JetBrains All Products Pack — 1 Month Voucher")).toBeVisible();
@@ -97,9 +110,10 @@ test.describe("TindioVault End-to-End Platform Verification", () => {
       await expect(page.getByText("Refund processed")).toBeVisible();
     }
 
-    // Verify Catalog shows both Authorized and Unverified items
+    // Verify Catalog shows delivery mode, source tags, and both Authorized and Unverified items
     await page.getByRole("button", { name: "Catalog & Pricing" }).click();
     await expect(page.getByText("TV-UNAUTH-GRAY-KEY")).toBeVisible();
+    await expect(page.getByText("INSTANT").first()).toBeVisible();
 
     // Trigger Supplier Sync
     await page.getByRole("button", { name: "Supplier Status" }).click();

@@ -13,9 +13,13 @@ interface AdminProductRow {
   id: string;
   sku: string;
   supplierProductId: string;
+  supplierSource: string;
   title: string;
   supplierCostDecimal: string;
   supplierStock: number;
+  supplierStockUnlimited: boolean;
+  deliveryMode: "INSTANT" | "MANUAL" | "UNKNOWN";
+  supplierDeleted: boolean;
   lowStockThreshold: number;
   sellingPriceXtr: number;
   markupType: "PERCENTAGE" | "FIXED_XTR" | "HYBRID";
@@ -137,17 +141,21 @@ export function CatalogPanel({
     e.preventDefault();
     if (!editing) return;
     try {
+      const payload: Record<string, unknown> = {
+        markupType,
+        markupPercentage: Number(markupPct),
+        markupFixedXtr: Number(markupFixed),
+        lowStockThreshold: Number(threshold),
+        authorizationNote: authNote
+      };
+      if (editing.supplierSource !== "http") {
+        payload.supplierStock = Number(stock);
+      }
+
       const res = await fetch(`/api/admin/products/${editing.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          markupType,
-          markupPercentage: Number(markupPct),
-          markupFixedXtr: Number(markupFixed),
-          supplierStock: Number(stock),
-          lowStockThreshold: Number(threshold),
-          authorizationNote: authNote
-        })
+        body: JSON.stringify(payload)
       });
       const json = (await res.json()) as { error?: { message: string } };
       if (!res.ok) throw new Error(json.error?.message ?? "Failed");
@@ -218,8 +226,8 @@ export function CatalogPanel({
               Products, Pricing Markups & Resale Authorization
             </h2>
             <p className="text-xs text-ink-muted">
-              Only products with verified resale authorization and active visibility appear to
-              customers.
+              Only active, non-deleted, source-matched, known-delivery products with verified resale
+              authorization appear to customers.
             </p>
           </div>
           <div className="w-full sm:w-64">
@@ -232,10 +240,11 @@ export function CatalogPanel({
         </CardHeader>
         <CardContent className="p-0">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-xs">
+            <table className="w-full min-w-[900px] text-left text-xs">
               <thead className="border-b border-hairline bg-subtle font-mono uppercase text-ink-secondary">
                 <tr>
                   <th className="px-4 py-3">Product</th>
+                  <th className="px-4 py-3">Source / Mode</th>
                   <th className="px-4 py-3">Cost</th>
                   <th className="px-4 py-3">Markup</th>
                   <th className="px-4 py-3">Sell Price</th>
@@ -254,6 +263,14 @@ export function CatalogPanel({
                         {p.sku} · {p.category.name}
                       </p>
                     </td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-1">
+                        <Badge variant="neutral">{p.supplierSource}</Badge>
+                        <Badge variant={p.deliveryMode === "MANUAL" ? "stars" : "accent"}>
+                          {p.deliveryMode}
+                        </Badge>
+                      </div>
+                    </td>
                     <td className="px-4 py-3 font-mono tabular-nums text-ink-secondary">
                       {formatUsd(p.supplierCostDecimal)}
                     </td>
@@ -268,17 +285,21 @@ export function CatalogPanel({
                       {formatXtr(p.sellingPriceXtr)}
                     </td>
                     <td className="px-4 py-3 font-mono tabular-nums">
-                      <Badge
-                        variant={
-                          p.supplierStock === 0
-                            ? "danger"
-                            : p.supplierStock <= p.lowStockThreshold
-                              ? "stars"
-                              : "verified"
-                        }
-                      >
-                        {p.supplierStock}
-                      </Badge>
+                      {p.supplierStockUnlimited ? (
+                        <Badge variant="verified">Unlimited</Badge>
+                      ) : (
+                        <Badge
+                          variant={
+                            p.supplierStock === 0
+                              ? "danger"
+                              : p.supplierStock <= p.lowStockThreshold
+                                ? "stars"
+                                : "verified"
+                          }
+                        >
+                          {p.supplierStock}
+                        </Badge>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       {p.resaleAuthorized ? (
@@ -288,9 +309,13 @@ export function CatalogPanel({
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      <Badge variant={p.isActive ? "accent" : "neutral"}>
-                        {p.isActive ? "Active" : "Hidden"}
-                      </Badge>
+                      {p.supplierDeleted ? (
+                        <Badge variant="danger">Supplier Deleted</Badge>
+                      ) : (
+                        <Badge variant={p.isActive ? "accent" : "neutral"}>
+                          {p.isActive ? "Active" : "Hidden"}
+                        </Badge>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex justify-end gap-1.5">
@@ -308,7 +333,7 @@ export function CatalogPanel({
                             )}
                           </Button>
                         )}
-                        {canToggleAuth && p.resaleAuthorized && (
+                        {canToggleAuth && p.resaleAuthorized && !p.supplierDeleted && (
                           <Button size="sm" variant="outline" onClick={() => toggleActive(p)}>
                             {p.isActive ? "Hide" : "Publish"}
                           </Button>
@@ -374,11 +399,12 @@ export function CatalogPanel({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                    Inventory Stock
+                    Inventory Stock {editing.supplierSource === "http" ? "(Supplier-managed)" : ""}
                   </label>
                   <Input
                     type="number"
                     min="0"
+                    disabled={editing.supplierSource === "http"}
                     value={stock}
                     onChange={(e) => setStock(e.target.value)}
                   />

@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { createSupplierAdapter, reconcileOrderWithSupplier } from "@tindiovault/core";
+import { createSupplierAdapter, getEnv, reconcileOrderWithSupplier } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
 import { jsonError, requireAdminSession } from "@/lib/server-auth";
 
@@ -12,7 +12,28 @@ export async function POST(
 
   try {
     const { id } = await context.params;
-    const result = await reconcileOrderWithSupplier(getPrisma(), createSupplierAdapter(), id);
+    const prisma = getPrisma();
+    const env = getEnv();
+    const order = await prisma.order.findUnique({ where: { id } });
+    if (!order) {
+      return jsonError(404, "ORDER_NOT_FOUND", "Order not found");
+    }
+
+    if (env.SUPPLIER_ADAPTER_MODE === "http" && !order.supplierOrderId) {
+      return NextResponse.json({
+        ok: true,
+        result: {
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          previousStatus: order.status,
+          newStatus: order.status,
+          reconciled: false,
+          message: "No supplier reference provided; review directly in supplier portal."
+        }
+      });
+    }
+
+    const result = await reconcileOrderWithSupplier(prisma, createSupplierAdapter(), id);
     return NextResponse.json({ ok: true, result });
   } catch (err) {
     return jsonError(

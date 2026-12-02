@@ -11,6 +11,8 @@ export interface SupplierProductDTO {
   supplierCostDecimal: number;
   supplierCurrency: string;
   stock: number;
+  stockUnlimited?: boolean;
+  deliveryMode?: "INSTANT" | "MANUAL";
   resaleAuthorizedBySupplierDocs?: boolean;
 }
 
@@ -26,12 +28,13 @@ export interface SupplierCreateOrderInput {
   supplierProductId: string;
   quantity: number;
   expectedMaxUnitCostUsd: number;
+  buyerInfo?: string;
 }
 
 export type SupplierCreateOrderResult =
   | {
       outcome: "FULFILLED";
-      supplierOrderId: string;
+      supplierOrderId: string | null;
       deliveryPayload: Record<string, unknown>;
       deliverySummary: string;
       unitCostDecimal: number;
@@ -39,6 +42,7 @@ export type SupplierCreateOrderResult =
   | {
       outcome: "PROCESSING";
       supplierOrderId: string;
+      unitCostDecimal?: number;
     }
   | {
       outcome: "DEFINITIVE_FAILURE";
@@ -83,6 +87,7 @@ export interface SupplierAdapter {
   getProductStock(supplierProductId: string): Promise<{
     supplierProductId: string;
     stock: number;
+    stockUnlimited?: boolean;
     available: boolean;
   }>;
   createOrder(input: SupplierCreateOrderInput): Promise<SupplierCreateOrderResult>;

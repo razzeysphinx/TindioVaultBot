@@ -10,26 +10,34 @@ export async function GET(req: NextRequest) {
 
   const statusParam = req.nextUrl.searchParams.get("status");
   const reviewOnly = req.nextUrl.searchParams.get("reviewOnly") === "true";
+  const prisma = getPrisma();
 
-  const orders = await getPrisma().order.findMany({
-    where: {
-      ...(reviewOnly ? { requiresManualReview: true } : {}),
-      ...(statusParam && statusParam !== "ALL" ? { status: statusParam as OrderStatus } : {})
-    },
-    orderBy: { createdAt: "desc" },
-    take: 100,
-    include: {
-      user: { select: { telegramId: true, username: true, firstName: true } },
-      items: true,
-      payments: true,
-      supplierAttempts: { orderBy: { attemptNumber: "desc" } },
-      delivery: {
-        select: { id: true, deliverySummary: true, deliveredAt: true, viewedByCustomerAt: true }
+  const [orders, duplicateReviews] = await Promise.all([
+    prisma.order.findMany({
+      where: {
+        ...(reviewOnly ? { requiresManualReview: true } : {}),
+        ...(statusParam && statusParam !== "ALL" ? { status: statusParam as OrderStatus } : {})
+      },
+      orderBy: { createdAt: "desc" },
+      take: 100,
+      include: {
+        user: { select: { telegramId: true, username: true, firstName: true } },
+        items: true,
+        payments: true,
+        supplierAttempts: { orderBy: { attemptNumber: "desc" } },
+        delivery: {
+          select: { id: true, deliverySummary: true, deliveredAt: true, viewedByCustomerAt: true }
+        }
       }
-    }
-  });
+    }),
+    prisma.duplicatePaymentReview.findMany({
+      where: { resolvedAt: null },
+      orderBy: { createdAt: "desc" },
+      take: 50
+    })
+  ]);
 
-  return NextResponse.json({ ok: true, orders });
+  return NextResponse.json({ ok: true, orders, duplicateReviews });
 }
 
 const reviewSchema = z.object({

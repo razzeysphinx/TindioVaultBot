@@ -23,7 +23,7 @@ export function OverviewPanel({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-surface px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={data.safetyPosture.livePaymentsEnabled ? "verified" : "stars"}>
-            Payments: {data.safetyPosture.livePaymentsEnabled ? "LIVE XTR" : "DISABLED (TEST)"}
+            Payments: {data.safetyPosture.livePaymentsEnabled ? "LIVE XTR" : "DISABLED (SAFE)"}
           </Badge>
           <Badge
             variant={data.safetyPosture.liveSupplierPurchasesEnabled ? "verified" : "stars"}
@@ -32,10 +32,16 @@ export function OverviewPanel({
             {data.safetyPosture.liveSupplierPurchasesEnabled ? "LIVE" : "DISABLED"}
           </Badge>
           <Badge variant="neutral">Adapter: {data.safetyPosture.adapterMode.toUpperCase()}</Badge>
+          <Badge variant={data.safetyPosture.currency === "USD" ? "verified" : "stars"}>
+            Currency: {data.safetyPosture.currency ?? "MOCK"}
+          </Badge>
           <Badge
             variant={data.supplierHealth.circuitState === "CLOSED" ? "verified" : "danger"}
           >
             Circuit: {data.supplierHealth.circuitState}
+          </Badge>
+          <Badge variant={data.analytics.workerHeartbeat?.healthy ? "verified" : "neutral"}>
+            Worker: {data.analytics.workerHeartbeat?.healthy ? "ONLINE" : "IDLE/OFFLINE"}
           </Badge>
         </div>
         <span className="font-mono text-xs text-ink-muted">
@@ -46,7 +52,9 @@ export function OverviewPanel({
       {/* Actionable Alerts */}
       {(alerts.reviewOrdersCount > 0 ||
         alerts.pendingRefundsCount > 0 ||
-        alerts.lowStockCount > 0) && (
+        alerts.lowStockCount > 0 ||
+        (alerts.manualPendingCount ?? 0) > 0 ||
+        (alerts.duplicatePaymentsCount ?? 0) > 0) && (
         <div className="grid gap-3 md:grid-cols-3">
           {alerts.reviewOrdersCount > 0 && (
             <button
@@ -59,6 +67,32 @@ export function OverviewPanel({
                 {alerts.reviewOrdersCount} order(s) need failed/uncertain review
               </span>
               <span>Inspect →</span>
+            </button>
+          )}
+          {(alerts.manualPendingCount ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => onNavigate("orders")}
+              className="flex items-center justify-between rounded-xl border border-amber-200 bg-stars-bg px-4 py-3 text-left text-xs font-semibold text-stars"
+            >
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4" />
+                {alerts.manualPendingCount} manual fulfillment order(s) pending
+              </span>
+              <span>Track →</span>
+            </button>
+          )}
+          {(alerts.duplicatePaymentsCount ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => onNavigate("orders")}
+              className="flex items-center justify-between rounded-xl border border-rose-200 bg-danger-bg px-4 py-3 text-left text-xs font-semibold text-danger"
+            >
+              <span className="flex items-center gap-2">
+                <ShieldAlert className="h-4 w-4" />
+                {alerts.duplicatePaymentsCount} duplicate payment review(s)
+              </span>
+              <span>Review →</span>
             </button>
           )}
           {alerts.pendingRefundsCount > 0 && (
@@ -99,21 +133,25 @@ export function OverviewPanel({
           icon={Star}
         />
         <KpiCard
-          label="Estimated Profit"
+          label="Estimated Profit (Pre-Settlement)"
           value={formatUsd(summary.estimatedProfitUsd)}
-          sub={`Gross payout ${formatUsd(summary.grossPayoutUsd)}`}
+          sub={`Est. Stars payout ${formatUsd(summary.grossPayoutUsd)}`}
           icon={DollarSign}
         />
         <KpiCard
-          label="Realized Profit (Net)"
+          label="Net Margin Estimate"
           value={formatUsd(summary.realizedProfitUsd)}
-          sub={`Net margin ${summary.netMarginPct}% (incl. hosting)`}
+          sub={`Estimated margin ${summary.netMarginPct}% (incl. hosting)`}
           icon={CheckCircle2}
           highlight={summary.realizedProfitUsd >= 0 ? "verified" : "danger"}
         />
         <KpiCard
-          label="Refunds & Hosting Cost"
-          value={formatUsd(summary.refundImpactUsd + summary.hostingAllocationUsd)}
+          label="Refunds, Duplicates & Hosting"
+          value={formatUsd(
+            summary.refundImpactUsd +
+              summary.hostingAllocationUsd +
+              (summary.duplicateChargeAdjustmentUsd ?? 0)
+          )}
           sub={`Refunds ${formatUsd(summary.refundImpactUsd)} · Host ${formatUsd(summary.hostingAllocationUsd)}`}
           icon={AlertTriangle}
         />
@@ -124,7 +162,7 @@ export function OverviewPanel({
         <Card className="lg:col-span-2">
           <CardHeader>
             <div>
-              <h2 className="text-sm font-semibold text-ink">Revenue & Realized Profit Trend</h2>
+              <h2 className="text-sm font-semibold text-ink">Revenue & Profit Trend</h2>
               <p className="text-xs text-ink-muted">Daily verified XTR sales volume</p>
             </div>
             <span className="font-mono text-xs text-ink-secondary tabular-nums">
@@ -181,12 +219,20 @@ export function OverviewPanel({
 
         <Card>
           <CardHeader>
-            <h2 className="text-sm font-semibold text-ink">Profitability Ledger</h2>
+            <div>
+              <h2 className="text-sm font-semibold text-ink">Profitability Ledger</h2>
+              <p className="text-[11px] text-ink-muted">
+                Stars payout uses configured estimate until settlement
+              </p>
+            </div>
           </CardHeader>
           <CardContent className="space-y-3 text-xs">
-            <LedgerRow label="Telegram Stars Payout (Net)" value={formatUsd(summary.grossPayoutUsd)} />
             <LedgerRow
-              label="Supplier Wholesale Cost"
+              label="Telegram Stars Payout (Estimate)"
+              value={formatUsd(summary.grossPayoutUsd)}
+            />
+            <LedgerRow
+              label="Actual Supplier Cost"
               value={`-${formatUsd(summary.supplierCostUsd)}`}
               tone="muted"
             />
@@ -195,6 +241,13 @@ export function OverviewPanel({
               value={`-${formatUsd(summary.refundImpactUsd)}`}
               tone={summary.refundImpactUsd > 0 ? "danger" : "muted"}
             />
+            {(summary.duplicateChargeAdjustmentUsd ?? 0) > 0 && (
+              <LedgerRow
+                label="Duplicate Charge Reserve"
+                value={`-${formatUsd(summary.duplicateChargeAdjustmentUsd)}`}
+                tone="danger"
+              />
+            )}
             <LedgerRow
               label="Allocated Hosting Cost"
               value={`-${formatUsd(summary.hostingAllocationUsd)}`}
@@ -202,7 +255,7 @@ export function OverviewPanel({
             />
             <div className="border-t border-hairline pt-3">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-ink">Realized Net Profit</span>
+                <span className="font-semibold text-ink">Net Operating Profit</span>
                 <span className="font-mono text-base font-semibold text-verified tabular-nums">
                   {formatUsd(summary.realizedProfitUsd)}
                 </span>

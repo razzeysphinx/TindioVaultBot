@@ -1,0 +1,499 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import type { StockLaraCredentials } from "./credentials.js";
+import type {
+  SupplierAdapter,
+  SupplierAdapterHealth,
+  SupplierBalanceDTO,
+  SupplierCreateOrderInput,
+  SupplierCreateOrderResult,
+  SupplierOrderStatusResult,
+  SupplierProductDTO
+} from "./types.js";
+import { CircuitBreaker, TokenBucketRateLimiter } from "./resilience.js";
+
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const money = z.number().finite().nonnegative();
+const identifier = z.string().min(1).max(128);
+
+const rawProduct = z.object({
+  id: identifier,
+  name_ar: z.string().optional(),
+  name_en: z.string().min(1),
+  desc_en: z.string().optional(),
+  your_price: money,
+  stock: z.union([z.number().int().nonnegative().max(2147483647), z.literal("unlimited")]),
+  is_manual: z.boolean()
+});
+
+const productsResponse = z.object({
+  success: z.literal(true),
+  products: z.array(rawProduct)
+});
+
+const purchaseCompleted = z.object({
+  success: z.literal(true),
+  status: z.literal("completed"),
+  codes: z.array(z.string().min(1)).min(1),
+  total_price: money,
+  order_id: identifier.optional()
+});
+
+const purchasePending = z.object({
+  success: z.literal(true),
+  status: z.literal("pending_manual"),
+  order_id: identifier,
+  total_price: money
+});
+
+// The supplier has not supplied an exhaustive order-details schema. Only accept the
+// direct fields described in its example; wrapped or other status responses require mapping.
+const orderDetail = z.object({
+  status: z.string(),
+  order_id: identifier.optional(),
+  codes: z.array(z.string().min(1)).optional(),
+  total_price: money.optional(),
+  success: z.boolean().optional()
+});
+
+const changesResponse = z.object({
+  events: z.array(
+    z.object({
+      event_type: z.string(),
+      product_id: identifier.optional(),
+      data: z.unknown().optional()
+    })
+  ),
+  cursor: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
+});
+
+export interface DistributedAcquireFn {
+  (): Promise<void>;
+}
+
+type Options = {
+  credentials: StockLaraCredentials;
+  docsVerified: boolean;
+  livePurchasesEnabled: boolean;
+  contractConfirmed: boolean;
+  currency: "" | "USD";
+  balanceJsonPath: string;
+  timeoutMs: number;
+  rateLimitRps: number;
+  fetcher?: typeof fetch;
+  acquireRateLimit?: DistributedAcquireFn;
+};
+
+type ResponseData = { status: number; body: unknown };
+
+const uncertain = (code: string): SupplierCreateOrderResult => ({
+  outcome: "UNCERTAIN",
+  errorCode: code,
+  errorMessage: "Supplier purchase outcome needs reconciliation; do not retry"
+});
+
+const rejected = (code: string): SupplierCreateOrderResult => ({
+  outcome: "DEFINITIVE_FAILURE",
+  errorCode: code,
+  errorMessage: code
+});
+
+async function readBoundedJson(response: Response): Promise<unknown> {
+  const contentLength = response.headers?.get?.("content-length");
+  if (contentLength && Number(contentLength) > MAX_RESPONSE_BYTES) {
+    throw new Error("Supplier response exceeds size limit");
+  }
+  const text = await response.text();
+  if (Buffer.byteLength(text, "utf8") > MAX_RESPONSE_BYTES) {
+    throw new Error("Supplier response exceeds size limit");
+  }
+  return JSON.parse(text);
+}
+
+export class StockLaraAdapter implements SupplierAdapter {
+  readonly mode = "http" as const;
+  private readonly limiter: TokenBucketRateLimiter;
+  private readonly circuit = new CircuitBreaker(5, 30_000);
+
+  constructor(private readonly options: Options) {
+    this.limiter = new TokenBucketRateLimiter(options.rateLimitRps);
+  }
+
+  supportsIdempotentCreate(): boolean {
+    return false;
+  }
+
+  private assertRead(): void {
+    if (!this.options.docsVerified) {
+      throw new Error("Supplier contract not approved for read-only integration");
+    }
+  }
+
+  private assertCurrency(): void {
+    if (this.options.currency !== "USD") {
+      throw new Error("Confirm supplier currency before catalog import");
+    }
+  }
+
+  private async request(
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown
+  ): Promise<ResponseData> {
+    this.assertRead();
+    if (this.options.acquireRateLimit) {
+      await this.options.acquireRateLimit();
+    } else {
+      await this.limiter.acquire();
+    }
+    this.circuit.assertReady();
+
+    if (body !== undefined && Buffer.byteLength(JSON.stringify(body), "utf8") > 16_384) {
+      throw new Error("Supplier request payload exceeds size limit");
+    }
+
+    let response: Response;
+    try {
+      response = await (this.options.fetcher ?? fetch)(
+        this.options.credentials.baseUrl + path,
+        {
+          method,
+          redirect: "error",
+          signal: AbortSignal.timeout(this.options.timeoutMs),
+          headers: {
+            Authorization: `Bearer ${this.options.credentials.apiKey}`,
+            Accept: "application/json",
+            ...(method === "POST" ? { "Content-Type": "application/json" } : {})
+          },
+          ...(method === "POST" ? { body: JSON.stringify(body) } : {})
+        }
+      );
+    } catch {
+      this.circuit.recordFailure("TRANSPORT_ERROR");
+      throw new Error("Supplier transport failure");
+    }
+
+    if (response.status >= 500 || response.status === 429) {
+      this.circuit.recordFailure(`HTTP_${response.status}`);
+    } else if (response.ok) {
+      this.circuit.recordSuccess();
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = await readBoundedJson(response);
+    } catch {
+      throw new Error("Supplier returned invalid JSON");
+    }
+    return { status: response.status, body: parsed };
+  }
+
+  private async get(path: string): Promise<unknown> {
+    const r = await this.request("GET", path);
+    if (r.status < 200 || r.status >= 300) {
+      throw new Error(`Supplier read failed (HTTP ${r.status})`);
+    }
+    return r.body;
+  }
+
+  async authenticate(): Promise<{ ok: boolean; message: string }> {
+    try {
+      const parsed = productsResponse.safeParse(await this.get("/products"));
+      return parsed.success
+        ? { ok: true, message: "Product endpoint authenticated" }
+        : { ok: false, message: "Product response did not match contract" };
+    } catch {
+      return { ok: false, message: "Supplier connection failed" };
+    }
+  }
+
+  async listProducts(): Promise<SupplierProductDTO[]> {
+    this.assertCurrency();
+    const parsed = productsResponse.safeParse(await this.get("/products"));
+    if (!parsed.success) {
+      throw new Error("Unexpected supplier product response");
+    }
+
+    const ids = new Set<string>();
+    return parsed.data.products.map((p) => {
+      if (ids.has(p.id)) {
+        throw new Error("Duplicate supplier product ID in snapshot");
+      }
+      ids.add(p.id);
+      const stableSku = `SL-${createHash("sha256").update(p.id).digest("hex").slice(0, 24)}`;
+      return {
+        supplierProductId: p.id,
+        skuHint: stableSku,
+        title: p.name_en,
+        categorySlug: "stock-lara",
+        categoryName: "Digital Products",
+        shortDescription: (p.desc_en ?? "").slice(0, 180),
+        description: p.desc_en ?? "",
+        supplierCostDecimal: p.your_price,
+        supplierCurrency: "USD",
+        stock: p.stock === "unlimited" ? 0 : p.stock,
+        stockUnlimited: p.stock === "unlimited",
+        deliveryMode: p.is_manual ? "MANUAL" : "INSTANT"
+      };
+    });
+  }
+
+  async getProductStock(supplierProductId: string) {
+    const p = (await this.listProducts()).find(
+      (x) => x.supplierProductId === supplierProductId
+    );
+    return {
+      supplierProductId,
+      stock: p?.stock ?? 0,
+      stockUnlimited: p?.stockUnlimited ?? false,
+      available: Boolean(p && (p.stockUnlimited || p.stock > 0))
+    };
+  }
+
+  async getBalance(): Promise<SupplierBalanceDTO> {
+    this.assertCurrency();
+    const path = this.options.balanceJsonPath;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(path)) {
+      throw new Error("Supplier balance path not confirmed");
+    }
+
+    let node = await this.get("/balance");
+    if (node && typeof node === "object" && "success" in node && node.success === false) {
+      throw new Error("Supplier rejected balance request");
+    }
+
+    for (const key of path.split(".")) {
+      if (
+        ["__proto__", "prototype", "constructor"].includes(key) ||
+        !node ||
+        typeof node !== "object" ||
+        !Object.hasOwn(node, key)
+      ) {
+        throw new Error("Unexpected supplier balance response");
+      }
+      node = (node as Record<string, unknown>)[key];
+    }
+
+    const parsed = money.safeParse(node);
+    if (!parsed.success) {
+      throw new Error("Unexpected supplier balance value");
+    }
+
+    return {
+      availableBalanceUsd: parsed.data,
+      currency: "USD",
+      updatedAt: new Date()
+    };
+  }
+
+  async createOrder(input: SupplierCreateOrderInput): Promise<SupplierCreateOrderResult> {
+    if (
+      !this.options.livePurchasesEnabled ||
+      !this.options.contractConfirmed ||
+      !this.options.docsVerified ||
+      this.options.currency !== "USD"
+    ) {
+      return rejected("LIVE_PURCHASE_DISABLED");
+    }
+
+    if (
+      input.quantity !== 1 ||
+      !input.buyerInfo ||
+      !/^@[A-Za-z0-9_]{1,32}$/.test(input.buyerInfo)
+    ) {
+      return rejected("UNSUPPORTED_QUANTITY_OR_BUYER");
+    }
+
+    if (!Number.isFinite(input.expectedMaxUnitCostUsd) || input.expectedMaxUnitCostUsd < 0) {
+      return rejected("INVALID_COST_LIMIT");
+    }
+
+    // Recheck immediately before purchase. A supplier-side price cap is not documented;
+    // this local check cannot make the supplier price atomic. Owner must accept residual risk.
+    try {
+      const p = (await this.listProducts()).find(
+        (x) => x.supplierProductId === input.supplierProductId
+      );
+      if (!p || !(p.stockUnlimited || p.stock >= 1)) {
+        return rejected("OUT_OF_STOCK_BEFORE_PURCHASE");
+      }
+      if (p.supplierCostDecimal > input.expectedMaxUnitCostUsd) {
+        return rejected("COST_CHANGED");
+      }
+      const balance = await this.getBalance();
+      if (balance.availableBalanceUsd < p.supplierCostDecimal) {
+        return rejected("INSUFFICIENT_BALANCE_BEFORE_PURCHASE");
+      }
+    } catch {
+      return rejected("PRE_PURCHASE_READ_FAILED");
+    }
+
+    let r: ResponseData;
+    try {
+      r = await this.request("POST", "/purchase", {
+        product_id: input.supplierProductId,
+        qty: input.quantity,
+        buyer_info: input.buyerInfo
+      });
+    } catch {
+      return uncertain("PURCHASE_TRANSPORT_OR_PARSE_ERROR");
+    }
+
+    // Never blindly retry. Only classify supplier-declared documented rejections as definitive;
+    // 429, 5xx, 3xx and all unrecognized responses remain uncertain.
+    if (
+      r.status >= 500 ||
+      r.status === 429 ||
+      r.status < 200 ||
+      (r.status >= 300 && r.status < 400)
+    ) {
+      return uncertain(`PURCHASE_HTTP_${r.status}`);
+    }
+
+    const error = z
+      .object({
+        error: z.string(),
+        success: z.literal(false).optional(),
+        status: z.undefined().optional(),
+        codes: z.undefined().optional(),
+        order_id: z.undefined().optional()
+      })
+      .safeParse(r.body);
+
+    if (
+      error.success &&
+      (r.status < 300 || r.status === 400 || r.status === 409 || r.status === 422)
+    ) {
+      if (error.data.error === "Insufficient balance") {
+        return rejected("SUPPLIER_INSUFFICIENT_BALANCE");
+      }
+      if (error.data.error === "Not enough stock") {
+        return rejected("SUPPLIER_OUT_OF_STOCK");
+      }
+    }
+
+    if (r.status >= 300) {
+      return uncertain(`PURCHASE_HTTP_${r.status}`);
+    }
+
+    const completed = purchaseCompleted.safeParse(r.body);
+    if (completed.success) {
+      return {
+        outcome: "FULFILLED",
+        supplierOrderId: completed.data.order_id ?? null,
+        deliveryPayload: { codes: completed.data.codes },
+        deliverySummary: "Digital redemption code delivered",
+        unitCostDecimal: completed.data.total_price / input.quantity
+      };
+    }
+
+    const pending = purchasePending.safeParse(r.body);
+    if (pending.success) {
+      return {
+        outcome: "PROCESSING",
+        supplierOrderId: pending.data.order_id,
+        unitCostDecimal: pending.data.total_price / input.quantity
+      };
+    }
+
+    return uncertain("UNRECOGNIZED_PURCHASE_RESPONSE");
+  }
+
+  async getOrderStatus(params: {
+    supplierOrderId?: string;
+    idempotencyKey: string;
+  }): Promise<SupplierOrderStatusResult> {
+    if (!params.supplierOrderId) {
+      return {
+        found: false,
+        status: "NOT_FOUND",
+        reason: "No supplier reference; operator review required"
+      };
+    }
+
+    const ref = params.supplierOrderId;
+    if (!identifier.safeParse(ref).success) {
+      throw new Error("Invalid supplier order reference");
+    }
+
+    const r = await this.request("GET", `/order/${encodeURIComponent(ref)}`);
+    if (r.status === 404) {
+      return {
+        found: false,
+        status: "NOT_FOUND",
+        reason: "Supplier reference not found; not proof of non-purchase"
+      };
+    }
+    if (r.status < 200 || r.status >= 300) {
+      throw new Error("Supplier order lookup failed");
+    }
+
+    const parsed = orderDetail.safeParse(r.body);
+    if (
+      !parsed.success ||
+      parsed.data.success === false ||
+      (parsed.data.order_id && parsed.data.order_id !== ref)
+    ) {
+      throw new Error("Unexpected supplier order details");
+    }
+
+    const d = parsed.data;
+    if (d.status === "completed" && d.codes?.length) {
+      return {
+        found: true,
+        status: "FULFILLED",
+        supplierOrderId: ref,
+        deliveryPayload: { codes: d.codes },
+        deliverySummary: "Digital redemption code delivered",
+        ...(d.total_price !== undefined ? { unitCostDecimal: d.total_price } : {})
+      };
+    }
+
+    if (d.status === "pending_manual") {
+      return {
+        found: true,
+        status: "PROCESSING",
+        supplierOrderId: ref
+      };
+    }
+
+    // No documented terminal failure status; don't invent one or trigger a refund automatically.
+    throw new Error("Unmapped supplier order status; operator review required");
+  }
+
+  async listChanges(since: number) {
+    if (!Number.isSafeInteger(since) || since < 0) {
+      throw new Error("Invalid change cursor");
+    }
+    const parsed = changesResponse.safeParse(await this.get(`/changes?since=${since}`));
+    if (!parsed.success || parsed.data.cursor < since) {
+      throw new Error("Unexpected supplier change response");
+    }
+    return {
+      cursor: parsed.data.cursor,
+      events: parsed.data.events.map((e) => ({
+        type: e.event_type,
+        productId: e.product_id
+      }))
+    };
+  }
+
+  // No verified signing mechanism; polling is authoritative until supplier confirms one.
+  verifyWebhookSignature(_rawBody: string, _signatureHeader: string | null): boolean {
+    return false;
+  }
+
+  getHealth(): SupplierAdapterHealth {
+    const state = this.circuit.snapshot();
+    return {
+      mode: "http",
+      configured: true,
+      docsVerified: this.options.docsVerified,
+      livePurchasesEnabled:
+        this.options.livePurchasesEnabled && this.options.contractConfirmed,
+      circuitState: state.state,
+      consecutiveFailures: state.consecutiveFailures,
+      lastError: state.lastError
+    };
+  }
+}

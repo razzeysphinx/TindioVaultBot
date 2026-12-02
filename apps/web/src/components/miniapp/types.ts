@@ -18,6 +18,8 @@ export interface MiniAppProduct {
   warrantyTerms: string | null;
   sellingPriceXtr: number;
   stock: number;
+  stockUnlimited: boolean;
+  deliveryMode: "INSTANT" | "MANUAL" | "UNKNOWN";
   inStock: boolean;
   isFeatured: boolean;
   category: {
@@ -36,6 +38,8 @@ export interface MiniAppCartItem {
   lineTotalXtr: number;
   available: boolean;
   stock: number;
+  stockUnlimited: boolean;
+  deliveryMode: "INSTANT" | "MANUAL" | "UNKNOWN";
   product: {
     id: string;
     sku: string;
@@ -68,6 +72,7 @@ export interface MiniAppOrder {
     id: string;
     productTitleSnapshot: string;
     skuSnapshot: string;
+    deliveryModeSnapshot?: "INSTANT" | "MANUAL" | "UNKNOWN";
     quantity: number;
     unitPriceXtr: number;
     lineTotalXtr: number;
@@ -107,6 +112,7 @@ export interface MiniAppBootstrap {
     firstName: string | null;
     lastName: string | null;
     acceptedTermsAt: string | null;
+    acceptedTermsVersion: string | null;
   };
   brand: {
     name: string;
@@ -117,6 +123,7 @@ export interface MiniAppBootstrap {
   flags: {
     livePaymentsEnabled: boolean;
     canDevSimulatePayment: boolean;
+    isLiveSupplierMode: boolean;
     supplierMode: string;
   };
   categories: MiniAppCategory[];

@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
@@ -12,33 +12,40 @@ export interface EmbeddedPostgresHandle {
   reset: () => Promise<void>;
 }
 
-function getInitMigrationSql(): string {
+function getAllMigrationSqls(): string[] {
   const here = dirname(fileURLToPath(import.meta.url));
-  // Works from both src/ and dist/
   const candidates = [
-    resolve(here, "../prisma/migrations/0001_init/migration.sql"),
-    resolve(here, "../../prisma/migrations/0001_init/migration.sql")
+    resolve(here, "../prisma/migrations"),
+    resolve(here, "../../prisma/migrations")
   ];
-  for (const path of candidates) {
+
+  for (const migrationsDir of candidates) {
     try {
-      return readFileSync(path, "utf8");
+      const dirs = readdirSync(migrationsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort((a, b) => a.localeCompare(b));
+      if (dirs.length === 0) continue;
+
+      return dirs.map((dir) =>
+        readFileSync(join(migrationsDir, dir, "migration.sql"), "utf8")
+      );
     } catch {
-      // try next
+      // try next candidate
     }
   }
-  throw new Error("Could not locate 0001_init/migration.sql for embedded PostgreSQL");
+  throw new Error("Could not locate prisma/migrations/*/migration.sql for embedded PostgreSQL");
 }
 
 /**
  * Starts an in-process PostgreSQL wire-protocol server backed by PGlite.
- * Allows Prisma + real PostgreSQL SQL semantics in local/CI test environments
- * without requiring Docker or an external Postgres daemon.
+ * Applies all Prisma SQL migrations sequentially without requiring Docker.
  */
 export async function startEmbeddedPostgres(dataDir?: string): Promise<EmbeddedPostgresHandle> {
   const db = dataDir ? new PGlite(dataDir) : new PGlite();
   await db.waitReady;
 
-  const migrationSql = getInitMigrationSql();
+  const migrationSqls = getAllMigrationSqls();
 
   const server = new PGLiteSocketServer({
     db,
@@ -53,7 +60,9 @@ export async function startEmbeddedPostgres(dataDir?: string): Promise<EmbeddedP
   const databaseUrl = `postgresql://postgres:postgres@${conn}/postgres?schema=public&connection_limit=1&sslmode=disable`;
 
   const applyMigrations = async () => {
-    await db.exec(migrationSql);
+    for (const sql of migrationSqls) {
+      await db.exec(sql);
+    }
   };
 
   return {

@@ -1,0 +1,414 @@
+import { describe, expect, it } from "vitest";
+import { StockLaraAdapter, resolveStockLaraCredentials } from "@tindiovault/core";
+
+const TEST_URL = "https://larastock.store/api/merchant-demo";
+const TEST_KEY = "sk_test_supplier_key_1234567890";
+
+function encodeConn(payload: unknown): string {
+  return `conn_${Buffer.from(JSON.stringify(payload), "utf8").toString("base64")}`;
+}
+
+function jsonResponse(status: number, body: unknown, headers?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers }
+  });
+}
+
+function makeAdapter(
+  fetcher: typeof fetch,
+  overrides: Partial<ConstructorParameters<typeof StockLaraAdapter>[0]> = {}
+) {
+  return new StockLaraAdapter({
+    credentials: { baseUrl: TEST_URL, apiKey: TEST_KEY },
+    docsVerified: true,
+    livePurchasesEnabled: true,
+    contractConfirmed: true,
+    currency: "USD",
+    balanceJsonPath: "balance",
+    timeoutMs: 2000,
+    rateLimitRps: 100,
+    fetcher,
+    ...overrides
+  });
+}
+
+describe("Stock Lara credential decoding", () => {
+  it("resolves valid conn_ credentials and trims trailing slash", () => {
+    const conn = encodeConn({ k: TEST_KEY, u: `${TEST_URL}/` });
+    const creds = resolveStockLaraCredentials({ connectionCode: conn });
+    expect(creds).toEqual({ baseUrl: TEST_URL, apiKey: TEST_KEY });
+
+    // Matches identical standalone values
+    expect(
+      resolveStockLaraCredentials({
+        connectionCode: conn,
+        baseUrl: TEST_URL,
+        apiKey: TEST_KEY
+      })
+    ).toEqual({ baseUrl: TEST_URL, apiKey: TEST_KEY });
+  });
+
+  it("rejects malformed, conflicting, non-HTTPS, non-larastock, or userinfo URLs without echoing secrets", () => {
+    const conn = encodeConn({ k: TEST_KEY, u: TEST_URL });
+    const badCases = [
+      { connectionCode: "invalid_prefix_abc" },
+      { connectionCode: "conn_!!!notbase64!!!" },
+      { connectionCode: encodeConn({ k: "short", u: TEST_URL }) },
+      { connectionCode: encodeConn({ k: TEST_KEY, u: "http://larastock.store/api/x" }) },
+      { connectionCode: encodeConn({ k: TEST_KEY, u: "https://evil.example/api/x" }) },
+      { connectionCode: encodeConn({ k: TEST_KEY, u: "https://larastock.store/" }) },
+      { connectionCode: encodeConn({ k: TEST_KEY, u: "https://user:pass@larastock.store/api/x" }) },
+      { connectionCode: encodeConn({ k: TEST_KEY, u: "https://larastock.store:8443/api/x" }) },
+      { connectionCode: encodeConn({ k: TEST_KEY, u: "https://larastock.store/api/x?token=1" }) },
+      { connectionCode: conn, apiKey: "sk_different_secret_987654321" },
+      { connectionCode: conn, baseUrl: "https://larastock.store/api/other-merchant" }
+    ];
+
+    for (const input of badCases) {
+      try {
+        resolveStockLaraCredentials(input);
+        expect.fail("Expected resolveStockLaraCredentials to throw");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        expect(msg).not.toContain(TEST_KEY);
+        expect(msg).not.toContain("merchant-demo");
+        expect(msg).not.toContain("conn_");
+      }
+    }
+  });
+});
+
+describe("StockLaraAdapter read contracts (/products, /balance, /changes)", () => {
+  it("parses products with unlimited stock, finite stock, manual vs instant mode, and deterministic SKU hint", async () => {
+    const adapter = makeAdapter(async () =>
+      jsonResponse(200, {
+        success: true,
+        products: [
+          {
+            id: "prod_alpha",
+            name_en: "Alpha Pass",
+            desc_en: "Instant code",
+            your_price: 4.5,
+            stock: "unlimited",
+            is_manual: false
+          },
+          {
+            id: "prod_beta",
+            name_en: "Beta Activation",
+            your_price: 12.25,
+            stock: 7,
+            is_manual: true
+          }
+        ]
+      })
+    );
+
+    const items = await adapter.listProducts();
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      supplierProductId: "prod_alpha",
+      stock: 0,
+      stockUnlimited: true,
+      deliveryMode: "INSTANT",
+      supplierCostDecimal: 4.5,
+      supplierCurrency: "USD"
+    });
+    expect(items[0]?.skuHint).toMatch(/^SL-[a-f0-9]{24}$/);
+    expect(items[1]).toMatchObject({
+      supplierProductId: "prod_beta",
+      stock: 7,
+      stockUnlimited: false,
+      deliveryMode: "MANUAL"
+    });
+  });
+
+  it("rejects unconfirmed currency, malformed product schemas, duplicate IDs, oversized bodies, and HTTP errors", async () => {
+    const unconfirmedCurrency = makeAdapter(async () => jsonResponse(200, { success: true, products: [] }), {
+      currency: ""
+    });
+    await expect(unconfirmedCurrency.listProducts()).rejects.toThrow(/currency/i);
+
+    const badSchema = makeAdapter(async () =>
+      jsonResponse(200, {
+        success: true,
+        products: [{ id: "1", name_en: "Bad", your_price: -5, stock: 1, is_manual: false }]
+      })
+    );
+    await expect(badSchema.listProducts()).rejects.toThrow();
+
+    const dupIds = makeAdapter(async () =>
+      jsonResponse(200, {
+        success: true,
+        products: [
+          { id: "dup", name_en: "A", your_price: 1, stock: 1, is_manual: false },
+          { id: "dup", name_en: "B", your_price: 2, stock: 2, is_manual: false }
+        ]
+      })
+    );
+    await expect(dupIds.listProducts()).rejects.toThrow(/Duplicate/);
+
+    const unauth = makeAdapter(async () => jsonResponse(401, { error: "Unauthorized" }));
+    await expect(unauth.listProducts()).rejects.toThrow(/HTTP 401/);
+
+    const oversized = makeAdapter(async () =>
+      new Response("{}", { status: 200, headers: { "content-length": String(3 * 1024 * 1024) } })
+    );
+    await expect(oversized.listProducts()).rejects.toThrow();
+  });
+
+  it("extracts balance via configured JSON path and rejects unconfirmed or unsafe paths", async () => {
+    const noPath = makeAdapter(async () => jsonResponse(200, { balance: 42 }), {
+      balanceJsonPath: ""
+    });
+    await expect(noPath.getBalance()).rejects.toThrow(/not confirmed/i);
+
+    const protoPath = makeAdapter(async () => jsonResponse(200, { balance: 42 }), {
+      balanceJsonPath: "__proto__.polluted"
+    });
+    await expect(protoPath.getBalance()).rejects.toThrow();
+
+    const nested = makeAdapter(
+      async () => jsonResponse(200, { success: true, data: { wallet: { usd: 88.45 } } }),
+      { balanceJsonPath: "data.wallet.usd" }
+    );
+    const bal = await nested.getBalance();
+    expect(bal.availableBalanceUsd).toBe(88.45);
+    expect(bal.currency).toBe("USD");
+  });
+
+  it("validates /changes cursor monotonicity", async () => {
+    const regressing = makeAdapter(async () =>
+      jsonResponse(200, { events: [], cursor: 4 })
+    );
+    await expect(regressing.listChanges(10)).rejects.toThrow(/change response/i);
+
+    const advancing = makeAdapter(async () =>
+      jsonResponse(200, {
+        events: [{ event_type: "order.completed", product_id: "prod_alpha" }],
+        cursor: 15
+      })
+    );
+    const res = await advancing.listChanges(10);
+    expect(res.cursor).toBe(15);
+    expect(res.events[0]).toEqual({ type: "order.completed", productId: "prod_alpha" });
+  });
+});
+
+describe("StockLaraAdapter purchase, uncertainty, and reconciliation contracts", () => {
+  function standardReadRoute(url: string, opts?: { stock?: number | "unlimited"; price?: number; balance?: number }) {
+    if (url.endsWith("/products")) {
+      return jsonResponse(200, {
+        success: true,
+        products: [
+          {
+            id: "prod_1",
+            name_en: "Demo SKU",
+            your_price: opts?.price ?? 10,
+            stock: opts?.stock ?? 5,
+            is_manual: false
+          }
+        ]
+      });
+    }
+    if (url.endsWith("/balance")) {
+      return jsonResponse(200, { balance: opts?.balance ?? 100 });
+    }
+    return null;
+  }
+
+  it("enforces fail-closed purchase gates, single-unit + @username checks, and pre-purchase cost/balance guards", async () => {
+    let calls = 0;
+    const disabled = makeAdapter(
+      async () => {
+        calls += 1;
+        return jsonResponse(200, {});
+      },
+      { contractConfirmed: false }
+    );
+    const disabledRes = await disabled.createOrder({
+      idempotencyKey: "k1",
+      supplierProductId: "prod_1",
+      quantity: 1,
+      expectedMaxUnitCostUsd: 10,
+      buyerInfo: "@buyer"
+    });
+    expect(disabledRes).toMatchObject({ outcome: "DEFINITIVE_FAILURE", errorCode: "LIVE_PURCHASE_DISABLED" });
+    expect(calls).toBe(0);
+
+    const adapter = makeAdapter(async (input) => {
+      const url = String(input);
+      return standardReadRoute(url, { price: 12, balance: 50 }) ?? jsonResponse(500, {});
+    });
+
+    const badQty = await adapter.createOrder({
+      idempotencyKey: "k2",
+      supplierProductId: "prod_1",
+      quantity: 2,
+      expectedMaxUnitCostUsd: 20,
+      buyerInfo: "@buyer"
+    });
+    expect(badQty).toMatchObject({ outcome: "DEFINITIVE_FAILURE", errorCode: "UNSUPPORTED_QUANTITY_OR_BUYER" });
+
+    const badBuyer = await adapter.createOrder({
+      idempotencyKey: "k3",
+      supplierProductId: "prod_1",
+      quantity: 1,
+      expectedMaxUnitCostUsd: 20,
+      buyerInfo: "not_at_username"
+    });
+    expect(badBuyer).toMatchObject({ outcome: "DEFINITIVE_FAILURE", errorCode: "UNSUPPORTED_QUANTITY_OR_BUYER" });
+
+    const priceHiked = await adapter.createOrder({
+      idempotencyKey: "k4",
+      supplierProductId: "prod_1",
+      quantity: 1,
+      expectedMaxUnitCostUsd: 10,
+      buyerInfo: "@buyer"
+    });
+    expect(priceHiked).toMatchObject({ outcome: "DEFINITIVE_FAILURE", errorCode: "COST_CHANGED" });
+  });
+
+  it("handles instant completed purchases without order_id once without duplicate POST", async () => {
+    let postCount = 0;
+    const adapter = makeAdapter(async (input, init) => {
+      const url = String(input);
+      const read = standardReadRoute(url, { price: 10, balance: 100 });
+      if (read) return read;
+
+      if (url.endsWith("/purchase") && init?.method === "POST") {
+        postCount += 1;
+        return jsonResponse(200, {
+          success: true,
+          status: "completed",
+          codes: ["LIVE-REDEMPTION-SECRET-001"],
+          total_price: 10
+        });
+      }
+      return jsonResponse(404, {});
+    });
+
+    const res = await adapter.createOrder({
+      idempotencyKey: "k_inst",
+      supplierProductId: "prod_1",
+      quantity: 1,
+      expectedMaxUnitCostUsd: 10,
+      buyerInfo: "@buyer"
+    });
+
+    expect(postCount).toBe(1);
+    expect(res).toMatchObject({
+      outcome: "FULFILLED",
+      supplierOrderId: null,
+      deliveryPayload: { codes: ["LIVE-REDEMPTION-SECRET-001"] },
+      unitCostDecimal: 10
+    });
+  });
+
+  it("handles pending_manual, definitive rejections, and marks 5xx/429/network/malformed responses UNCERTAIN", async () => {
+    const manualAdapter = makeAdapter(async (input) => {
+      const url = String(input);
+      return (
+        standardReadRoute(url) ??
+        jsonResponse(200, {
+          success: true,
+          status: "pending_manual",
+          order_id: "sl_manual_101",
+          total_price: 10
+        })
+      );
+    });
+    expect(
+      await manualAdapter.createOrder({
+        idempotencyKey: "k_man",
+        supplierProductId: "prod_1",
+        quantity: 1,
+        expectedMaxUnitCostUsd: 10,
+        buyerInfo: "@buyer"
+      })
+    ).toMatchObject({ outcome: "PROCESSING", supplierOrderId: "sl_manual_101", unitCostDecimal: 10 });
+
+    const oosAdapter = makeAdapter(async (input) => {
+      const url = String(input);
+      return standardReadRoute(url) ?? jsonResponse(400, { error: "Not enough stock" });
+    });
+    expect(
+      await oosAdapter.createOrder({
+        idempotencyKey: "k_oos",
+        supplierProductId: "prod_1",
+        quantity: 1,
+        expectedMaxUnitCostUsd: 10,
+        buyerInfo: "@buyer"
+      })
+    ).toMatchObject({ outcome: "DEFINITIVE_FAILURE", errorCode: "SUPPLIER_OUT_OF_STOCK" });
+
+    for (const badPurchase of [
+      () => Promise.resolve(jsonResponse(500, { error: "Internal Server Error" })),
+      () => Promise.resolve(jsonResponse(429, { error: "Rate limited" })),
+      () => Promise.reject(new Error(`timeout contacting ${TEST_URL} with ${TEST_KEY}`)),
+      () => Promise.resolve(jsonResponse(200, { success: true, status: "completed", codes: [], total_price: 10 }))
+    ]) {
+      const postFails = makeAdapter(async (input) => {
+        const url = String(input);
+        const read = standardReadRoute(url);
+        if (read) return read;
+        return badPurchase();
+      });
+      const res = await postFails.createOrder({
+        idempotencyKey: "k_unc",
+        supplierProductId: "prod_1",
+        quantity: 1,
+        expectedMaxUnitCostUsd: 10,
+        buyerInfo: "@buyer"
+      });
+      expect(res.outcome).toBe("UNCERTAIN");
+      if (res.outcome === "UNCERTAIN") {
+        expect(res.errorMessage).not.toContain(TEST_KEY);
+        expect(res.errorMessage).not.toContain("merchant-demo");
+      }
+    }
+  });
+
+  it("handles /order/:id reconciliation responses safely and disables webhooks", async () => {
+    const adapter = makeAdapter(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/order/sl_done")) {
+        return jsonResponse(200, {
+          status: "completed",
+          order_id: "sl_done",
+          codes: ["RECONCILED-KEY-77"],
+          total_price: 10
+        });
+      }
+      if (url.endsWith("/order/sl_wait")) {
+        return jsonResponse(200, { status: "pending_manual", order_id: "sl_wait" });
+      }
+      if (url.endsWith("/order/sl_missing")) {
+        return jsonResponse(404, { error: "Not found" });
+      }
+      return jsonResponse(200, { status: "weird_unknown_status" });
+    });
+
+    expect(await adapter.getOrderStatus({ idempotencyKey: "x" })).toMatchObject({
+      found: false,
+      status: "NOT_FOUND"
+    });
+    expect(await adapter.getOrderStatus({ supplierOrderId: "sl_done", idempotencyKey: "x" })).toMatchObject({
+      found: true,
+      status: "FULFILLED",
+      deliveryPayload: { codes: ["RECONCILED-KEY-77"] }
+    });
+    expect(await adapter.getOrderStatus({ supplierOrderId: "sl_wait", idempotencyKey: "x" })).toMatchObject({
+      found: true,
+      status: "PROCESSING"
+    });
+    expect(await adapter.getOrderStatus({ supplierOrderId: "sl_missing", idempotencyKey: "x" })).toMatchObject({
+      found: false,
+      status: "NOT_FOUND"
+    });
+    await expect(
+      adapter.getOrderStatus({ supplierOrderId: "sl_bad", idempotencyKey: "x" })
+    ).rejects.toThrow(/Unmapped supplier order status/);
+    expect(adapter.verifyWebhookSignature("{}", "sig")).toBe(false);
+  });
+});

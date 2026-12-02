@@ -8,33 +8,57 @@ export async function getDashboardAnalytics(
   const periodDays = Math.min(365, Math.max(1, params.periodDays ?? 30));
   const since = new Date(Date.now() - periodDays * 24 * 60 * 60 * 1000);
 
-  const [settings, orders, pendingRefundsCount, openTicketsCount, reviewOrdersCount, lowStockCount, latestSync, topOrderItems] =
-    await Promise.all([
-      prisma.businessSetting.findUnique({ where: { id: "default" } }),
-      prisma.order.findMany({
-        where: { createdAt: { gte: since } },
-        orderBy: { createdAt: "asc" }
-      }),
-      prisma.refundRequest.count({ where: { status: "PENDING" } }),
-      prisma.supportTicket.count({ where: { status: { in: ["OPEN", "IN_PROGRESS"] } } }),
-      prisma.order.count({ where: { requiresManualReview: true } }),
-      prisma.product.count({
-        where: { isActive: true, resaleAuthorized: true, supplierStock: { lte: 5 } }
-      }),
-      prisma.supplierSyncLog.findFirst({ orderBy: { startedAt: "desc" } }),
-      prisma.orderItem.groupBy({
-        by: ["productId", "productTitleSnapshot", "skuSnapshot"],
-        where: {
-          order: {
-            createdAt: { gte: since },
-            status: { in: ["FULFILLED", "PAID_VERIFIED", "FULFILLMENT_QUEUED"] }
-          }
-        },
-        _sum: { quantity: true, lineTotalXtr: true },
-        orderBy: { _sum: { lineTotalXtr: "desc" } },
-        take: 5
-      })
-    ]);
+  const [
+    settings,
+    orders,
+    pendingRefundsCount,
+    openTicketsCount,
+    reviewOrdersCount,
+    manualPendingCount,
+    uncertainCount,
+    lowStockCount,
+    duplicateReviews,
+    latestSync,
+    syncCursor,
+    heartbeat,
+    topOrderItems
+  ] = await Promise.all([
+    prisma.businessSetting.findUnique({ where: { id: "default" } }),
+    prisma.order.findMany({
+      where: { createdAt: { gte: since } },
+      orderBy: { createdAt: "asc" }
+    }),
+    prisma.refundRequest.count({ where: { status: { in: ["PENDING", "PROCESSING", "UNCERTAIN"] } } }),
+    prisma.supportTicket.count({ where: { status: { in: ["OPEN", "IN_PROGRESS"] } } }),
+    prisma.order.count({ where: { requiresManualReview: true } }),
+    prisma.order.count({ where: { status: "SUPPLIER_PROCESSING" } }),
+    prisma.order.count({ where: { status: "UNCERTAIN" } }),
+    prisma.product.count({
+      where: {
+        isActive: true,
+        resaleAuthorized: true,
+        supplierDeleted: false,
+        supplierStockUnlimited: false,
+        supplierStock: { lte: 5 }
+      }
+    }),
+    prisma.duplicatePaymentReview.findMany({ where: { resolvedAt: null } }),
+    prisma.supplierSyncLog.findFirst({ orderBy: { startedAt: "desc" } }),
+    prisma.supplierSyncCursor.findUnique({ where: { id: "stock-lara" } }),
+    prisma.workerHeartbeat.findUnique({ where: { id: "worker-primary" } }),
+    prisma.orderItem.groupBy({
+      by: ["productId", "productTitleSnapshot", "skuSnapshot"],
+      where: {
+        order: {
+          createdAt: { gte: since },
+          status: { in: ["FULFILLED", "PAID_VERIFIED", "FULFILLMENT_QUEUED"] }
+        }
+      },
+      _sum: { quantity: true, lineTotalXtr: true },
+      orderBy: { _sum: { lineTotalXtr: "desc" } },
+      take: 5
+    })
+  ]);
 
   const monthlyHostingCostUsd = Number(settings?.monthlyHostingCostUsd ?? 25);
   const summary = calculateProfitabilitySummary({
@@ -54,6 +78,12 @@ export async function getDashboardAnalytics(
     periodDays,
     monthlyHostingCostUsd
   });
+
+  const xtrRate = Number(settings?.xtrUsdPayoutRate ?? 0.013);
+  const duplicateChargeAdjustmentUsd = roundMoney(
+    duplicateReviews.reduce((acc, r) => acc + r.amountXtr * xtrRate, 0),
+    4
+  );
 
   // Group daily series for chart rendering
   const byDay = new Map<
@@ -77,12 +107,19 @@ export async function getDashboardAnalytics(
 
   return {
     periodDays,
-    summary,
+    summary: {
+      ...summary,
+      duplicateChargeAdjustmentUsd,
+      payoutIsEstimate: true
+    },
     alerts: {
       pendingRefundsCount,
       openTicketsCount,
       reviewOrdersCount,
-      lowStockCount
+      manualPendingCount,
+      uncertainCount,
+      lowStockCount,
+      duplicatePaymentsCount: duplicateReviews.length
     },
     latestSync: latestSync
       ? {
@@ -95,6 +132,18 @@ export async function getDashboardAnalytics(
           finishedAt: latestSync.finishedAt
         }
       : null,
+    syncCursor: syncCursor
+      ? {
+          cursor: syncCursor.cursor.toString(),
+          lastPolledAt: syncCursor.lastPolledAt
+        }
+      : null,
+    workerHeartbeat: heartbeat
+      ? {
+          lastSeenAt: heartbeat.lastSeenAt,
+          healthy: Date.now() - heartbeat.lastSeenAt.getTime() <= 120_000
+        }
+      : { lastSeenAt: null, healthy: false },
     dailySeries: Array.from(byDay.values()),
     topProducts: topOrderItems.map((t) => ({
       productId: t.productId,

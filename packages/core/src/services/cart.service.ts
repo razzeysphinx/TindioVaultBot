@@ -1,6 +1,9 @@
 import type { PrismaClient } from "@tindiovault/db";
+import { getEnv } from "../config/env.js";
+import { hasStock } from "./inventory-policy.js";
 
 export async function getCart(prisma: PrismaClient, userId: string) {
+  const source = getEnv().SUPPLIER_ADAPTER_MODE;
   const rows = await prisma.cartItem.findMany({
     where: { userId },
     orderBy: { createdAt: "asc" },
@@ -15,8 +18,11 @@ export async function getCart(prisma: PrismaClient, userId: string) {
     const available =
       row.product.isActive &&
       row.product.resaleAuthorized &&
+      !row.product.supplierDeleted &&
+      row.product.supplierSource === source &&
+      row.product.deliveryMode !== "UNKNOWN" &&
       row.product.category.isActive &&
-      row.product.supplierStock >= row.quantity;
+      hasStock(row.product, row.quantity);
 
     return {
       id: row.id,
@@ -26,6 +32,8 @@ export async function getCart(prisma: PrismaClient, userId: string) {
       lineTotalXtr: row.product.sellingPriceXtr * row.quantity,
       available,
       stock: row.product.supplierStock,
+      stockUnlimited: row.product.supplierStockUnlimited,
+      deliveryMode: row.product.deliveryMode,
       product: {
         id: row.product.id,
         sku: row.product.sku,
@@ -49,6 +57,7 @@ export async function setCartItemQuantity(
   prisma: PrismaClient,
   params: { userId: string; productId: string; quantity: number }
 ) {
+  const env = getEnv();
   if (!Number.isInteger(params.quantity) || params.quantity < 0 || params.quantity > 20) {
     throw new Error("Quantity must be an integer between 0 and 20");
   }
@@ -60,18 +69,25 @@ export async function setCartItemQuantity(
     return getCart(prisma, params.userId);
   }
 
+  if (env.SUPPLIER_ADAPTER_MODE === "http" && params.quantity !== 1) {
+    throw new Error("Live mode supports one unit per order during initial release");
+  }
+
   const product = await prisma.product.findFirst({
     where: {
       id: params.productId,
       isActive: true,
       resaleAuthorized: true,
+      supplierDeleted: false,
+      supplierSource: env.SUPPLIER_ADAPTER_MODE,
+      deliveryMode: { not: "UNKNOWN" },
       category: { isActive: true }
     }
   });
   if (!product) {
     throw new Error("Product is unavailable or lacks verified resale authorization");
   }
-  if (product.supplierStock < params.quantity) {
+  if (!hasStock(product, params.quantity)) {
     throw new Error(`Insufficient stock (${product.supplierStock} available)`);
   }
 

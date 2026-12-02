@@ -1,6 +1,7 @@
 import type { AdminRole, PrismaClient } from "@tindiovault/db";
 import { roundMoney } from "../pricing/pricing-engine.js";
 import { assertPermission } from "../security/rbac.js";
+import { redactString } from "../security/redact.js";
 import { recordAuditLog } from "./audit.service.js";
 
 export async function requestOrderRefund(
@@ -11,14 +12,20 @@ export async function requestOrderRefund(
     where: { id: params.orderId, userId: params.userId },
     include: {
       payments: { where: { status: "VERIFIED" }, take: 1 },
-      refundRequests: { where: { status: { in: ["PENDING", "APPROVED", "PROCESSED"] } } }
+      refundRequests: {
+        where: { status: { in: ["PENDING", "PROCESSING", "APPROVED", "PROCESSED", "UNCERTAIN"] } }
+      }
     }
   });
 
   if (!order) {
     throw new Error("Order not found");
   }
-  if (!["FULFILLED", "FAILED", "UNCERTAIN", "PAID_VERIFIED"].includes(order.status)) {
+  if (
+    !["FULFILLED", "FAILED", "UNCERTAIN", "PAID_VERIFIED", "SUPPLIER_PROCESSING"].includes(
+      order.status
+    )
+  ) {
     throw new Error(`Order in status ${order.status} cannot be refunded`);
   }
   if (order.payments.length === 0) {
@@ -36,14 +43,18 @@ export async function requestOrderRefund(
         reason: params.reason.trim().slice(0, 500),
         status: "PENDING",
         requestedXtr: order.totalXtr,
-        telegramChargeId: order.payments[0]?.telegramPaymentChargeId ?? null
+        telegramChargeId: order.payments[0]?.telegramPaymentChargeId ?? null,
+        idempotencyKey: `ref_${order.id}_${order.payments[0]?.telegramPaymentChargeId ?? "none"}`
       }
     });
 
-    await tx.order.update({
-      where: { id: order.id },
-      data: { status: "REFUND_REQUESTED" }
-    });
+    // Do NOT overwrite UNCERTAIN or SUPPLIER_PROCESSING so supplier reconciliation continues uninterrupted
+    if (!["UNCERTAIN", "SUPPLIER_PROCESSING"].includes(order.status)) {
+      await tx.order.update({
+        where: { id: order.id },
+        data: { status: "REFUND_REQUESTED" }
+      });
+    }
 
     await recordAuditLog(tx, {
       actorType: "BOT",
@@ -66,6 +77,7 @@ export async function processRefundRequest(
     adminRole: AdminRole;
     approve: boolean;
     adminNote?: string;
+    allowPartialMultiItemOverride?: boolean;
     telegramRefundFn?: (telegramUserId: string, telegramPaymentChargeId: string) => Promise<void>;
     livePaymentsEnabled?: boolean;
   }
@@ -78,6 +90,7 @@ export async function processRefundRequest(
       user: true,
       order: {
         include: {
+          items: true,
           payments: { where: { status: "VERIFIED" }, take: 1 }
         }
       }
@@ -88,7 +101,7 @@ export async function processRefundRequest(
     throw new Error("Refund request not found");
   }
   if (refundReq.status !== "PENDING") {
-    throw new Error(`Refund request already processed (${refundReq.status})`);
+    throw new Error(`Refund request is in state ${refundReq.status} and cannot be re-run automatically`);
   }
 
   if (!params.approve) {
@@ -96,11 +109,13 @@ export async function processRefundRequest(
       ? "FULFILLED"
       : refundReq.order.failureReason
         ? "FAILED"
-        : "PAID_VERIFIED";
+        : ["UNCERTAIN", "SUPPLIER_PROCESSING"].includes(refundReq.order.status)
+          ? refundReq.order.status
+          : "PAID_VERIFIED";
 
-    const rejected = await prisma.$transaction(async (tx) => {
-      const updated = await tx.refundRequest.update({
-        where: { id: refundReq.id },
+    return prisma.$transaction(async (tx) => {
+      const cas = await tx.refundRequest.updateMany({
+        where: { id: refundReq.id, status: "PENDING" },
         data: {
           status: "REJECTED",
           adminNote: params.adminNote ?? "Rejected by operator",
@@ -108,10 +123,15 @@ export async function processRefundRequest(
           processedAt: new Date()
         }
       });
-      await tx.order.update({
-        where: { id: refundReq.orderId },
-        data: { status: restoredStatus }
-      });
+      if (cas.count === 0) {
+        throw new Error("Refund request was modified concurrently");
+      }
+      if (refundReq.order.status === "REFUND_REQUESTED") {
+        await tx.order.update({
+          where: { id: refundReq.orderId },
+          data: { status: restoredStatus }
+        });
+      }
       await recordAuditLog(tx, {
         actorType: "ADMIN",
         actorId: params.adminId,
@@ -121,10 +141,24 @@ export async function processRefundRequest(
         targetId: refundReq.id,
         details: { orderNumber: refundReq.order.orderNumber }
       });
-      return updated;
+      return tx.refundRequest.findUniqueOrThrow({ where: { id: refundReq.id } });
     });
+  }
 
-    return rejected;
+  // Block automatic refund while supplier outcome is still pending/uncertain
+  if (["UNCERTAIN", "SUPPLIER_PROCESSING"].includes(refundReq.order.status)) {
+    throw new Error(
+      `Cannot approve refund while order is in ${refundReq.order.status}; reconcile supplier order first`
+    );
+  }
+
+  if (
+    refundReq.order.items.length > 1 &&
+    !params.allowPartialMultiItemOverride
+  ) {
+    throw new Error(
+      "Multi-item historical orders require explicit manual review override before full Stars refund"
+    );
   }
 
   const payment = refundReq.order.payments[0];
@@ -132,12 +166,44 @@ export async function processRefundRequest(
     throw new Error("Cannot approve refund without verified PaymentTransaction");
   }
 
-  const isDevSimulatedCharge = payment.telegramPaymentChargeId.startsWith("DEV-SIM-");
-  if (params.livePaymentsEnabled && !isDevSimulatedCharge) {
-    if (!params.telegramRefundFn) {
-      throw new Error("telegramRefundFn is required when live Stars refunds are enabled");
+  const claim = await prisma.refundRequest.updateMany({
+    where: { id: refundReq.id, status: "PENDING" },
+    data: {
+      status: "PROCESSING",
+      attemptCount: { increment: 1 },
+      processedByAdminId: params.adminId,
+      telegramChargeId: payment.telegramPaymentChargeId
     }
-    await params.telegramRefundFn(refundReq.user.telegramId, payment.telegramPaymentChargeId);
+  });
+  if (claim.count === 0) {
+    throw new Error("Refund request already claimed by another operator");
+  }
+
+  const isDevSimulatedCharge = payment.telegramPaymentChargeId.startsWith("DEV-SIM-");
+  const shouldCallTelegramRefund = !isDevSimulatedCharge && Boolean(params.livePaymentsEnabled);
+
+  if (shouldCallTelegramRefund) {
+    if (!params.telegramRefundFn) {
+      await prisma.refundRequest.update({
+        where: { id: refundReq.id },
+        data: { status: "UNCERTAIN", externalRefundError: "Missing telegramRefundFn" }
+      });
+      throw new Error("telegramRefundFn is required for real Telegram Stars refunds");
+    }
+
+    try {
+      await params.telegramRefundFn(refundReq.user.telegramId, payment.telegramPaymentChargeId);
+    } catch (err) {
+      const msg = redactString(err instanceof Error ? err.message : "Telegram refund failed");
+      await prisma.refundRequest.update({
+        where: { id: refundReq.id },
+        data: {
+          status: "UNCERTAIN",
+          externalRefundError: msg.slice(0, 400)
+        }
+      });
+      throw new Error(`Refund outcome uncertain (${msg}); verify in Telegram before retrying`);
+    }
   }
 
   const now = new Date();

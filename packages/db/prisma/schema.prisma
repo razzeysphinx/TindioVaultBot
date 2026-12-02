@@ -21,6 +21,12 @@ enum MarkupType {
   HYBRID
 }
 
+enum DeliveryMode {
+  UNKNOWN
+  INSTANT
+  MANUAL
+}
+
 enum OrderSource {
   BOT
   MINIAPP
@@ -48,10 +54,12 @@ enum PaymentStatus {
 
 enum RefundStatus {
   PENDING
+  PROCESSING
   APPROVED
   PROCESSED
   REJECTED
   FAILED
+  UNCERTAIN
 }
 
 enum SupplierAttemptStatus {
@@ -103,17 +111,18 @@ enum ReportPeriodType {
 }
 
 model User {
-  id              String          @id @default(cuid())
-  telegramId      String          @unique
-  username        String?
-  firstName       String?
-  lastName        String?
-  languageCode    String?         @default("en")
-  acceptedTermsAt DateTime?
-  isBlocked       Boolean         @default(false)
-  blockReason     String?
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
+  id                   String          @id @default(cuid())
+  telegramId           String          @unique
+  username             String?
+  firstName            String?
+  lastName             String?
+  languageCode         String?         @default("en")
+  acceptedTermsAt      DateTime?
+  acceptedTermsVersion String?
+  isBlocked            Boolean         @default(false)
+  blockReason          String?
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
 
   cartItems       CartItem[]
   orders          Order[]
@@ -155,6 +164,7 @@ model Product {
   id                   String     @id @default(cuid())
   sku                  String     @unique
   supplierProductId    String     @unique
+  supplierSource         String       @default("unknown")
   categoryId           String
   category             Category   @relation(fields: [categoryId], references: [id])
   title                String
@@ -167,6 +177,9 @@ model Product {
   supplierCostDecimal  Decimal    @db.Decimal(12, 4)
   supplierCurrency     String     @default("USD")
   supplierStock        Int        @default(0)
+  supplierStockUnlimited Boolean  @default(false)
+  deliveryMode           DeliveryMode @default(UNKNOWN)
+  supplierDeleted        Boolean  @default(false)
   lowStockThreshold    Int        @default(5)
 
   sellingPriceXtr      Int
@@ -194,6 +207,7 @@ model Product {
 
   @@index([categoryId, isActive, resaleAuthorized])
   @@index([resaleAuthorized, isActive, isFeatured])
+  @@index([supplierSource, supplierDeleted, isActive, resaleAuthorized])
 }
 
 model CartItem {
@@ -230,6 +244,8 @@ model Order {
 
   invoicePayload           String      @unique
   idempotencyKey           String      @unique
+  acceptedTermsVersion     String?
+  expiresAt                DateTime?
   supplierOrderId          String?
   failureReason            String?
   requiresManualReview     Boolean     @default(false)
@@ -255,18 +271,19 @@ model Order {
 }
 
 model OrderItem {
-  id                   String   @id @default(cuid())
+  id                   String       @id @default(cuid())
   orderId              String
-  order                Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order                Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
   productId            String
-  product              Product  @relation(fields: [productId], references: [id])
+  product              Product      @relation(fields: [productId], references: [id])
   productTitleSnapshot String
   skuSnapshot          String
+  deliveryModeSnapshot DeliveryMode @default(UNKNOWN)
   quantity             Int
   unitPriceXtr         Int
-  unitSupplierCostUsd  Decimal  @db.Decimal(12, 4)
+  unitSupplierCostUsd  Decimal      @db.Decimal(12, 4)
   lineTotalXtr         Int
-  createdAt            DateTime @default(now())
+  createdAt            DateTime     @default(now())
 
   @@index([orderId])
 }
@@ -305,21 +322,24 @@ model PaymentTransaction {
 }
 
 model RefundRequest {
-  id                 String       @id @default(cuid())
-  orderId            String
-  order              Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  userId             String
-  user               User         @relation(fields: [userId], references: [id])
-  reason             String
-  status             RefundStatus @default(PENDING)
-  requestedXtr       Int
-  refundedXtr        Int?
-  telegramChargeId   String?
-  adminNote          String?
-  processedByAdminId String?
-  processedAt        DateTime?
-  createdAt          DateTime     @default(now())
-  updatedAt          DateTime     @updatedAt
+  id                  String       @id @default(cuid())
+  orderId             String
+  order               Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  userId              String
+  user                User         @relation(fields: [userId], references: [id])
+  reason              String
+  status              RefundStatus @default(PENDING)
+  requestedXtr        Int
+  refundedXtr         Int?
+  telegramChargeId    String?
+  idempotencyKey      String?      @unique
+  attemptCount        Int          @default(0)
+  externalRefundError String?
+  adminNote           String?
+  processedByAdminId  String?
+  processedAt         DateTime?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
 
   @@index([status, createdAt])
 }
@@ -332,6 +352,7 @@ model SupplierOrderAttempt {
   idempotencyKey   String                @unique
   status           SupplierAttemptStatus @default(IN_FLIGHT)
   supplierOrderId  String?
+  acceptedCostUsd  Decimal?              @db.Decimal(12, 4)
   httpStatus       Int?
   errorCode        String?
   errorMessage     String?
@@ -339,6 +360,7 @@ model SupplierOrderAttempt {
   createdAt        DateTime              @default(now())
   updatedAt        DateTime              @updatedAt
 
+  @@unique([orderId, attemptNumber])
   @@index([orderId, attemptNumber])
 }
 
@@ -356,6 +378,52 @@ model SupplierSyncLog {
   finishedAt           DateTime?
 
   @@index([startedAt])
+}
+
+model SupplierSyncCursor {
+  id           String    @id
+  cursor       BigInt    @default(0)
+  lastPolledAt DateTime?
+  updatedAt    DateTime  @updatedAt
+}
+
+model FulfillmentOutbox {
+  orderId      String    @id
+  createdAt    DateTime  @default(now())
+  dispatchedAt DateTime?
+
+  @@index([dispatchedAt, createdAt])
+}
+
+model DeliveryNotification {
+  orderId       String    @id
+  telegramId    String
+  createdAt     DateTime  @default(now())
+  sentAt        DateTime?
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+
+  @@index([sentAt, nextAttemptAt])
+}
+
+model DuplicatePaymentReview {
+  telegramChargeId String    @id
+  orderId          String
+  telegramId       String
+  amountXtr        Int
+  createdAt        DateTime  @default(now())
+  resolvedAt       DateTime?
+  resolutionNote   String?
+
+  @@index([resolvedAt, createdAt])
+}
+
+model WorkerHeartbeat {
+  id           String   @id
+  service      String
+  lastSeenAt   DateTime @default(now())
+  metadataJson Json?
+  updatedAt    DateTime @updatedAt
 }
 
 model SupportTicket {
@@ -392,7 +460,7 @@ model BusinessSetting {
   id                           String     @id @default("default")
   brandName                    String     @default("TindioVault")
   supportHandle                String     @default("@TindioVaultSupport")
-  termsVersion                 String     @default("2026-12-01")
+  termsVersion                 String     @default("2026-12-02")
   termsText                    String
   xtrUsdPayoutRate             Decimal    @default(0.013000) @db.Decimal(10, 6)
   supplierFxToUsd              Decimal    @default(1.000000) @db.Decimal(10, 6)

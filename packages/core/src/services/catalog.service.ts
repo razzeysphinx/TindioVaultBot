@@ -1,8 +1,10 @@
-import type { AdminRole, MarkupType, PrismaClient } from "@tindiovault/db";
+import type { AdminRole, DeliveryMode, MarkupType, Prisma, PrismaClient } from "@tindiovault/db";
+import { getEnv } from "../config/env.js";
 import { calculateSellingPriceXtr } from "../pricing/pricing-engine.js";
 import { assertPermission } from "../security/rbac.js";
 import type { SupplierAdapter } from "../supplier/types.js";
 import { recordAuditLog } from "./audit.service.js";
+import { hasStock } from "./inventory-policy.js";
 
 export interface PublicProductFilter {
   categorySlug?: string;
@@ -14,7 +16,12 @@ export interface PublicProductFilter {
   pageSize?: number;
 }
 
+function getRuntimeSupplierSource(): "mock" | "http" {
+  return getEnv().SUPPLIER_ADAPTER_MODE;
+}
+
 export async function listPublicCategories(prisma: PrismaClient) {
+  const source = getRuntimeSupplierSource();
   const categories = await prisma.category.findMany({
     where: { isActive: true },
     orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
@@ -22,7 +29,13 @@ export async function listPublicCategories(prisma: PrismaClient) {
       _count: {
         select: {
           products: {
-            where: { isActive: true, resaleAuthorized: true }
+            where: {
+              isActive: true,
+              resaleAuthorized: true,
+              supplierDeleted: false,
+              supplierSource: source,
+              deliveryMode: { not: "UNKNOWN" }
+            }
           }
         }
       }
@@ -44,26 +57,46 @@ export async function listPublicProducts(
   prisma: PrismaClient,
   filter: PublicProductFilter = {}
 ) {
+  const source = getRuntimeSupplierSource();
   const page = Math.max(1, filter.page ?? 1);
   const pageSize = Math.min(50, Math.max(1, filter.pageSize ?? 12));
   const search = filter.search?.trim();
 
-  const where = {
-    isActive: true,
-    resaleAuthorized: true, // Hard Resale Authorization Gate
-    category: { isActive: true, ...(filter.categorySlug ? { slug: filter.categorySlug } : {}) },
-    ...(filter.featuredOnly ? { isFeatured: true } : {}),
-    ...(filter.inStockOnly ? { supplierStock: { gt: 0 } } : {}),
-    ...(search
-      ? {
-          OR: [
-            { title: { contains: search, mode: "insensitive" as const } },
-            { shortDescription: { contains: search, mode: "insensitive" as const } },
-            { sku: { contains: search, mode: "insensitive" as const } }
-          ]
-        }
-      : {})
-  };
+  const andClauses: Prisma.ProductWhereInput[] = [
+    { isActive: true },
+    { resaleAuthorized: true },
+    { supplierDeleted: false },
+    { supplierSource: source },
+    { deliveryMode: { not: "UNKNOWN" } },
+    {
+      category: {
+        isActive: true,
+        ...(filter.categorySlug ? { slug: filter.categorySlug } : {})
+      }
+    }
+  ];
+
+  if (filter.featuredOnly) {
+    andClauses.push({ isFeatured: true });
+  }
+
+  if (filter.inStockOnly) {
+    andClauses.push({
+      OR: [{ supplierStockUnlimited: true }, { supplierStock: { gt: 0 } }]
+    });
+  }
+
+  if (search) {
+    andClauses.push({
+      OR: [
+        { title: { contains: search, mode: "insensitive" } },
+        { shortDescription: { contains: search, mode: "insensitive" } },
+        { sku: { contains: search, mode: "insensitive" } }
+      ]
+    });
+  }
+
+  const where: Prisma.ProductWhereInput = { AND: andClauses };
 
   const orderBy =
     filter.sort === "price_asc"
@@ -97,7 +130,9 @@ export async function listPublicProducts(
       warrantyTerms: p.warrantyTerms,
       sellingPriceXtr: p.sellingPriceXtr,
       stock: p.supplierStock,
-      inStock: p.supplierStock > 0,
+      stockUnlimited: p.supplierStockUnlimited,
+      deliveryMode: p.deliveryMode,
+      inStock: hasStock(p),
       isFeatured: p.isFeatured,
       category: {
         id: p.category.id,
@@ -114,11 +149,13 @@ export async function listPublicProducts(
 }
 
 export async function getPublicProduct(prisma: PrismaClient, idOrSlug: string) {
+  const source = getRuntimeSupplierSource();
   const product = await prisma.product.findFirst({
     where: {
       AND: [
         { OR: [{ id: idOrSlug }, { slug: idOrSlug }] },
-        { isActive: true, resaleAuthorized: true },
+        { isActive: true, resaleAuthorized: true, supplierDeleted: false },
+        { supplierSource: source, deliveryMode: { not: "UNKNOWN" } },
         { category: { isActive: true } }
       ]
     },
@@ -138,7 +175,9 @@ export async function getPublicProduct(prisma: PrismaClient, idOrSlug: string) {
     warrantyTerms: product.warrantyTerms,
     sellingPriceXtr: product.sellingPriceXtr,
     stock: product.supplierStock,
-    inStock: product.supplierStock > 0,
+    stockUnlimited: product.supplierStockUnlimited,
+    deliveryMode: product.deliveryMode,
+    inStock: hasStock(product),
     isFeatured: product.isFeatured,
     category: {
       id: product.category.id,
@@ -165,6 +204,7 @@ export async function syncCatalogFromSupplier(
   adapter: SupplierAdapter,
   actor: { actorType: "ADMIN" | "SYSTEM"; actorId: string; actorRole?: string }
 ): Promise<SyncCatalogResult> {
+  const env = getEnv();
   const syncLog = await prisma.supplierSyncLog.create({
     data: {
       adapterMode: adapter.mode,
@@ -188,165 +228,261 @@ export async function syncCatalogFromSupplier(
     const maxSwingPct = Number(settings?.maxAutoPriceSwingPct ?? 25);
     const lowBalanceThreshold = Number(settings?.lowSupplierBalanceUsd ?? 50);
 
-    let productsCreated = 0;
-    let productsUpdated = 0;
-    const lowStockProducts: Array<{ id: string; sku: string; title: string; stock: number }> = [];
+    // Validate complete payload before performing DB mutations
+    if (adapter.mode === "http") {
+      if (env.SUPPLIER_CURRENCY !== "USD" || fxToUsd !== 1) {
+        throw new Error("Live sync requires SUPPLIER_CURRENCY=USD and supplierFxToUsd=1");
+      }
+    }
 
+    const seenSupplierIds = new Set<string>();
     for (const sp of supplierProducts) {
-      const category = await prisma.category.upsert({
-        where: { slug: sp.categorySlug },
-        update: {},
-        create: {
-          slug: sp.categorySlug,
-          name: sp.categoryName,
-          sortOrder: 50,
-          isActive: true
+      if (seenSupplierIds.has(sp.supplierProductId)) {
+        throw new Error(`Duplicate supplier product ID ${sp.supplierProductId}`);
+      }
+      seenSupplierIds.add(sp.supplierProductId);
+
+      if (!Number.isFinite(sp.supplierCostDecimal) || sp.supplierCostDecimal < 0) {
+        throw new Error(`Invalid supplier cost on ${sp.supplierProductId}`);
+      }
+      if (adapter.mode === "http") {
+        if (sp.supplierCurrency !== "USD") {
+          throw new Error(`Unsupported supplier currency ${sp.supplierCurrency}`);
         }
-      });
-
-      const existing = await prisma.product.findUnique({
-        where: { supplierProductId: sp.supplierProductId }
-      });
-
-      if (!existing) {
-        const calc = calculateSellingPriceXtr({
-          supplierCostDecimal: sp.supplierCostDecimal,
-          supplierFxToUsd: fxToUsd,
-          xtrUsdPayoutRate: xtrRate,
-          markupType: defaultMarkupType,
-          markupPercentage: defaultMarkupPct,
-          markupFixedXtr: defaultMarkupFixed,
-          minProfitMarginPct: minMarginPct
-        });
-
-        const baseSlug = sp.skuHint
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-|-$/g, "");
-
-        const created = await prisma.product.create({
-          data: {
-            sku: sp.skuHint,
-            supplierProductId: sp.supplierProductId,
-            categoryId: category.id,
-            title: sp.title,
-            slug: `${baseSlug}-${sp.supplierProductId.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-            shortDescription: sp.shortDescription,
-            description: sp.description,
-            deliveryInstructions: sp.deliveryInstructions ?? null,
-            warrantyTerms: sp.warrantyTerms ?? null,
-            supplierCostDecimal: sp.supplierCostDecimal,
-            supplierCurrency: sp.supplierCurrency,
-            supplierStock: sp.stock,
-            sellingPriceXtr: calc.sellingPriceXtr,
-            markupType: defaultMarkupType,
-            markupPercentage: defaultMarkupPct,
-            markupFixedXtr: defaultMarkupFixed,
-            // CRITICAL: Newly synced supplier products ALWAYS start unauthorized and inactive
-            resaleAuthorized: false,
-            isActive: false,
-            authorizationNote: "Pending operator resale authorization review",
-            lastSyncedAt: new Date()
-          }
-        });
-        productsCreated += 1;
-        if (created.supplierStock <= created.lowStockThreshold && created.resaleAuthorized) {
-          lowStockProducts.push({
-            id: created.id,
-            sku: created.sku,
-            title: created.title,
-            stock: created.supplierStock
-          });
-        }
-      } else {
-        const calc = existing.autoSyncPrice
-          ? calculateSellingPriceXtr({
-              supplierCostDecimal: sp.supplierCostDecimal,
-              supplierFxToUsd: fxToUsd,
-              xtrUsdPayoutRate: xtrRate,
-              markupType: existing.markupType,
-              markupPercentage: Number(existing.markupPercentage),
-              markupFixedXtr: existing.markupFixedXtr,
-              minProfitMarginPct: minMarginPct,
-              currentSellingPriceXtr: existing.sellingPriceXtr,
-              maxAutoPriceSwingPct: maxSwingPct,
-              respectPriceSwingGuard: true
-            })
-          : null;
-
-        const updated = await prisma.product.update({
-          where: { id: existing.id },
-          data: {
-            supplierCostDecimal: sp.supplierCostDecimal,
-            supplierCurrency: sp.supplierCurrency,
-            ...(existing.autoSyncStock ? { supplierStock: sp.stock } : {}),
-            ...(calc ? { sellingPriceXtr: calc.sellingPriceXtr } : {}),
-            lastSyncedAt: new Date()
-          }
-        });
-        productsUpdated += 1;
-        if (updated.isActive && updated.resaleAuthorized && updated.supplierStock <= updated.lowStockThreshold) {
-          lowStockProducts.push({
-            id: updated.id,
-            sku: updated.sku,
-            title: updated.title,
-            stock: updated.supplierStock
-          });
+        if (sp.deliveryMode !== "INSTANT" && sp.deliveryMode !== "MANUAL") {
+          throw new Error(`Unknown delivery mode for ${sp.supplierProductId}`);
         }
       }
     }
 
-    const availableBalanceUsd = balance ? balance.availableBalanceUsd : null;
-    const lowSupplierBalanceAlert =
-      availableBalanceUsd !== null && availableBalanceUsd < lowBalanceThreshold;
+    const result = await prisma.$transaction(async (tx) => {
+      let productsCreated = 0;
+      let productsUpdated = 0;
+      const lowStockProducts: Array<{ id: string; sku: string; title: string; stock: number }> = [];
 
-    await prisma.supplierSyncLog.update({
-      where: { id: syncLog.id },
-      data: {
-        status: "SUCCEEDED",
+      for (const sp of supplierProducts) {
+        const category = await tx.category.upsert({
+          where: { slug: sp.categorySlug },
+          update: {},
+          create: {
+            slug: sp.categorySlug,
+            name: sp.categoryName,
+            sortOrder: 50,
+            isActive: true
+          }
+        });
+
+        const existing = await tx.product.findUnique({
+          where: { supplierProductId: sp.supplierProductId }
+        });
+
+        const nextDeliveryMode: DeliveryMode =
+          sp.deliveryMode ?? (adapter.mode === "mock" ? "INSTANT" : "UNKNOWN");
+        const nextUnlimited = sp.stockUnlimited ?? false;
+
+        if (!existing) {
+          const calc = calculateSellingPriceXtr({
+            supplierCostDecimal: sp.supplierCostDecimal,
+            supplierFxToUsd: fxToUsd,
+            xtrUsdPayoutRate: xtrRate,
+            markupType: defaultMarkupType,
+            markupPercentage: defaultMarkupPct,
+            markupFixedXtr: defaultMarkupFixed,
+            minProfitMarginPct: minMarginPct
+          });
+
+          const baseSlug = sp.skuHint
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "");
+
+          const created = await tx.product.create({
+            data: {
+              sku: sp.skuHint,
+              supplierProductId: sp.supplierProductId,
+              supplierSource: adapter.mode,
+              categoryId: category.id,
+              title: sp.title,
+              slug: `${baseSlug}-${sp.supplierProductId.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+              shortDescription: sp.shortDescription,
+              description: sp.description,
+              deliveryInstructions: sp.deliveryInstructions ?? null,
+              warrantyTerms: sp.warrantyTerms ?? null,
+              supplierCostDecimal: sp.supplierCostDecimal,
+              supplierCurrency: sp.supplierCurrency,
+              supplierStock: sp.stock,
+              supplierStockUnlimited: nextUnlimited,
+              deliveryMode: nextDeliveryMode,
+              supplierDeleted: false,
+              sellingPriceXtr: calc.sellingPriceXtr,
+              markupType: defaultMarkupType,
+              markupPercentage: defaultMarkupPct,
+              markupFixedXtr: defaultMarkupFixed,
+              // Newly synced products NEVER auto-authorize or publish
+              resaleAuthorized: false,
+              isActive: false,
+              authorizationNote: "Pending operator resale authorization review",
+              lastSyncedAt: new Date()
+            }
+          });
+          productsCreated += 1;
+          if (
+            !created.supplierStockUnlimited &&
+            created.supplierStock <= created.lowStockThreshold &&
+            created.resaleAuthorized
+          ) {
+            lowStockProducts.push({
+              id: created.id,
+              sku: created.sku,
+              title: created.title,
+              stock: created.supplierStock
+            });
+          }
+        } else {
+          if (existing.supplierSource !== adapter.mode) {
+            throw new Error(
+              `Provenance mismatch for ${sp.supplierProductId}: expected ${adapter.mode}, found ${existing.supplierSource}`
+            );
+          }
+
+          const calc = existing.autoSyncPrice
+            ? calculateSellingPriceXtr({
+                supplierCostDecimal: sp.supplierCostDecimal,
+                supplierFxToUsd: fxToUsd,
+                xtrUsdPayoutRate: xtrRate,
+                markupType: existing.markupType,
+                markupPercentage: Number(existing.markupPercentage),
+                markupFixedXtr: existing.markupFixedXtr,
+                minProfitMarginPct: minMarginPct,
+                currentSellingPriceXtr: existing.sellingPriceXtr,
+                maxAutoPriceSwingPct: maxSwingPct,
+                respectPriceSwingGuard: true
+              })
+            : null;
+
+          const deliveryChanged =
+            existing.deliveryMode !== "UNKNOWN" && existing.deliveryMode !== nextDeliveryMode;
+          const marginTooLow = calc?.belowMinMarginWarning ?? false;
+          const swingRequiresReview = Boolean(calc?.swingCapped && marginTooLow);
+          const forceDisable =
+            nextDeliveryMode === "UNKNOWN" ||
+            deliveryChanged ||
+            marginTooLow ||
+            swingRequiresReview ||
+            existing.supplierDeleted;
+
+          const reviewNote = existing.supplierDeleted
+            ? "Supplier product returned after deletion; operator re-approval required"
+            : deliveryChanged
+              ? `Delivery mode changed (${existing.deliveryMode} -> ${nextDeliveryMode}); operator review required`
+              : marginTooLow
+                ? "Auto-disabled: margin fell below minimum floor after supplier cost change"
+                : existing.authorizationNote;
+
+          const updated = await tx.product.update({
+            where: { id: existing.id },
+            data: {
+              title: sp.title,
+              shortDescription: sp.shortDescription,
+              description: sp.description,
+              supplierCostDecimal: sp.supplierCostDecimal,
+              supplierCurrency: sp.supplierCurrency,
+              ...(existing.autoSyncStock
+                ? { supplierStock: sp.stock, supplierStockUnlimited: nextUnlimited }
+                : {}),
+              deliveryMode: nextDeliveryMode,
+              supplierDeleted: false,
+              ...(calc ? { sellingPriceXtr: calc.sellingPriceXtr } : {}),
+              ...(forceDisable ? { isActive: false, authorizationNote: reviewNote } : {}),
+              lastSyncedAt: new Date()
+            }
+          });
+          productsUpdated += 1;
+          if (
+            updated.isActive &&
+            updated.resaleAuthorized &&
+            !updated.supplierStockUnlimited &&
+            updated.supplierStock <= updated.lowStockThreshold
+          ) {
+            lowStockProducts.push({
+              id: updated.id,
+              sku: updated.sku,
+              title: updated.title,
+              stock: updated.supplierStock
+            });
+          }
+        }
+      }
+
+      if (adapter.mode === "http" && env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED) {
+        await tx.product.updateMany({
+          where: {
+            supplierSource: "http",
+            supplierProductId: { notIn: supplierProducts.map((p) => p.supplierProductId) }
+          },
+          data: {
+            supplierDeleted: true,
+            isActive: false,
+            supplierStock: 0,
+            supplierStockUnlimited: false
+          }
+        });
+      }
+
+      const availableBalanceUsd = balance ? balance.availableBalanceUsd : null;
+      const lowSupplierBalanceAlert =
+        availableBalanceUsd !== null && availableBalanceUsd < lowBalanceThreshold;
+
+      await tx.supplierSyncLog.update({
+        where: { id: syncLog.id },
+        data: {
+          status: "SUCCEEDED",
+          productsSynced: supplierProducts.length,
+          productsCreated,
+          productsUpdated,
+          stockAlertsTriggered: lowStockProducts.length,
+          supplierBalanceUsd: availableBalanceUsd,
+          finishedAt: new Date()
+        }
+      });
+
+      await recordAuditLog(tx, {
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        actorRole: actor.actorRole ?? null,
+        action: "SUPPLIER_CATALOG_SYNCED",
+        targetType: "SupplierSyncLog",
+        targetId: syncLog.id,
+        details: {
+          adapterMode: adapter.mode,
+          productsSynced: supplierProducts.length,
+          productsCreated,
+          productsUpdated,
+          stockAlertsTriggered: lowStockProducts.length,
+          lowSupplierBalanceAlert
+        }
+      });
+
+      return {
+        syncLogId: syncLog.id,
         productsSynced: supplierProducts.length,
         productsCreated,
         productsUpdated,
         stockAlertsTriggered: lowStockProducts.length,
+        lowStockProducts,
         supplierBalanceUsd: availableBalanceUsd,
-        finishedAt: new Date()
-      }
-    });
-
-    await recordAuditLog(prisma, {
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      actorRole: actor.actorRole ?? null,
-      action: "SUPPLIER_CATALOG_SYNCED",
-      targetType: "SupplierSyncLog",
-      targetId: syncLog.id,
-      details: {
-        adapterMode: adapter.mode,
-        productsSynced: supplierProducts.length,
-        productsCreated,
-        productsUpdated,
-        stockAlertsTriggered: lowStockProducts.length,
         lowSupplierBalanceAlert
-      }
+      };
     });
 
-    return {
-      syncLogId: syncLog.id,
-      productsSynced: supplierProducts.length,
-      productsCreated,
-      productsUpdated,
-      stockAlertsTriggered: lowStockProducts.length,
-      lowStockProducts,
-      supplierBalanceUsd: availableBalanceUsd,
-      lowSupplierBalanceAlert
-    };
+    return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown catalog sync error";
     await prisma.supplierSyncLog.update({
       where: { id: syncLog.id },
       data: {
         status: "FAILED",
-        errorMessage: message,
+        errorMessage: message.slice(0, 500),
         finishedAt: new Date()
       }
     });
@@ -366,6 +502,23 @@ export async function adminSetProductAuthorization(
   }
 ) {
   assertPermission(params.adminRole, "resale_auth:toggle");
+  const existing = await prisma.product.findUniqueOrThrow({ where: { id: params.productId } });
+  const expectedSource = getRuntimeSupplierSource();
+
+  if (params.resaleAuthorized || params.isActive) {
+    if (existing.supplierSource !== expectedSource) {
+      throw new Error(
+        `Cannot authorize/publish product with source=${existing.supplierSource} while runtime mode is ${expectedSource}`
+      );
+    }
+    if (existing.supplierDeleted) {
+      throw new Error("Cannot activate a deleted supplier product");
+    }
+    if (existing.deliveryMode === "UNKNOWN") {
+      throw new Error("Cannot authorize a product with UNKNOWN delivery mode");
+    }
+  }
+
   const updated = await prisma.product.update({
     where: { id: params.productId },
     data: {
@@ -413,11 +566,20 @@ export async function adminUpdateProductPricing(
   }
 ) {
   assertPermission(params.adminRole, "pricing:write");
+  const env = getEnv();
 
   const [existing, settings] = await Promise.all([
     prisma.product.findUniqueOrThrow({ where: { id: params.productId } }),
     prisma.businessSetting.findUnique({ where: { id: "default" } })
   ]);
+
+  if (
+    env.SUPPLIER_ADAPTER_MODE === "http" &&
+    params.supplierStock !== undefined &&
+    params.supplierStock !== existing.supplierStock
+  ) {
+    throw new Error("Authoritative supplier stock cannot be edited manually in live mode");
+  }
 
   const calc = calculateSellingPriceXtr({
     supplierCostDecimal: Number(existing.supplierCostDecimal),
@@ -445,7 +607,9 @@ export async function adminUpdateProductPricing(
       ...(params.lowStockThreshold !== undefined
         ? { lowStockThreshold: params.lowStockThreshold }
         : {}),
-      ...(params.supplierStock !== undefined ? { supplierStock: params.supplierStock } : {}),
+      ...(env.SUPPLIER_ADAPTER_MODE !== "http" && params.supplierStock !== undefined
+        ? { supplierStock: params.supplierStock }
+        : {}),
       ...(params.autoSyncPrice !== undefined ? { autoSyncPrice: params.autoSyncPrice } : {}),
       ...(params.autoSyncStock !== undefined ? { autoSyncStock: params.autoSyncStock } : {})
     }

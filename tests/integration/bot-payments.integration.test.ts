@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Update } from "grammy/types";
 import { createTelegramBot } from "@tindiovault/bot";
-import { createCheckoutOrder, upsertTelegramUser } from "@tindiovault/core";
+import { createCheckoutOrder, resetEnvCache, upsertTelegramUser } from "@tindiovault/core";
 import {
   createPrismaClient,
   disconnectPrisma,
@@ -31,6 +31,8 @@ describe("grammY Bot commands and Stars payment handlers", () => {
   beforeEach(async () => {
     await prisma.$executeRawUnsafe(`
       TRUNCATE TABLE
+        "WorkerHeartbeat", "DuplicatePaymentReview", "DeliveryNotification",
+        "FulfillmentOutbox", "SupplierSyncCursor",
         "TicketMessage", "SupportTicket", "SupplierOrderAttempt", "SupplierSyncLog",
         "RefundRequest", "PaymentTransaction", "OrderDelivery", "OrderItem",
         "Order", "CartItem", "Product", "Category", "User", "AdminUser",
@@ -162,5 +164,86 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     });
     expect(updated.status).toBe("FULFILLED");
     expect(updated.delivery).not.toBeNull();
+    const deliveryMsg = calls.find(
+      (c) => c.method === "sendMessage" && c.payload.protect_content === true
+    );
+    expect(deliveryMsg).toBeDefined();
+  });
+
+  it("rejects group chats and restricts /sync & /supplierbalance to allowlisted private admins", async () => {
+    const prevEnv = { ...process.env };
+    try {
+      process.env.ADMIN_TELEGRAM_CHAT_IDS = "99001";
+      resetEnvCache();
+
+      const { bot, calls } = createHarnessBot();
+
+      // Group /start rejected
+      await bot.handleUpdate({
+        update_id: 20,
+        message: {
+          message_id: 201,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: -100999, type: "supergroup", title: "Public Group" },
+          from: { id: 99001, is_bot: false, first_name: "Admin" },
+          text: "/start",
+          entities: [{ offset: 0, length: 6, type: "bot_command" }]
+        }
+      });
+      expect(String(calls.at(-1)?.payload.text)).toContain("private chat");
+
+      // Non-admin /supplierbalance denied
+      await bot.handleUpdate({
+        update_id: 21,
+        message: {
+          message_id: 202,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: 88099, type: "private", first_name: "Visitor" },
+          from: { id: 88099, is_bot: false, first_name: "Visitor" },
+          text: "/supplierbalance",
+          entities: [{ offset: 0, length: 16, type: "bot_command" }]
+        }
+      });
+      expect(String(calls.at(-1)?.payload.text)).toBe("Not authorized.");
+
+      // Admin in group also rejected for /sync
+      await bot.handleUpdate({
+        update_id: 22,
+        message: {
+          message_id: 203,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: -100999, type: "supergroup", title: "Public Group" },
+          from: { id: 99001, is_bot: false, first_name: "Admin" },
+          text: "/sync",
+          entities: [{ offset: 0, length: 5, type: "bot_command" }]
+        }
+      });
+      expect(String(calls.at(-1)?.payload.text)).toBe("Not authorized.");
+
+      // Allowlisted admin in private chat succeeds without leaking URLs or keys
+      await prisma.supplierSyncLog.create({
+        data: {
+          adapterMode: "mock",
+          status: "SUCCEEDED",
+          finishedAt: new Date(),
+          supplierBalanceUsd: 123.45
+        }
+      });
+      await bot.handleUpdate({
+        update_id: 23,
+        message: {
+          message_id: 204,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: 99001, type: "private", first_name: "Admin" },
+          from: { id: 99001, is_bot: false, first_name: "Admin" },
+          text: "/supplierbalance",
+          entities: [{ offset: 0, length: 16, type: "bot_command" }]
+        }
+      });
+      expect(String(calls.at(-1)?.payload.text)).toContain("$123.45 USD");
+    } finally {
+      process.env = prevEnv;
+      resetEnvCache();
+    }
   });
 });

@@ -51,6 +51,11 @@ The Mini App consumes Telegram WebApp CSS variables (`--tg-theme-bg-color`, `--t
 - **Mini App Bottom Navigation:** Sticky safe-area-aware bottom tab bar (`Home`, `Catalog`, `Cart`, `Orders`, `Support`) with live cart badge and zero horizontal overflow.
 - **Admin Navigation:** Collapsible responsive sidebar on desktop (`>= 1024px`) transitioning cleanly to a slide-over drawer on tablet/mobile (`390px`/`768px`). Tables wrap inside horizontal scroll regions or responsive stacked rows on narrow viewports so the page itself never overflows horizontally.
 
+- **Required Domain State Indicators:**
+  - Delivery speed badge cleanly separates **`Instant`** (automated key/voucher return) from **`Manual`** (`pending_manual` fulfillment queued for operator reconciliation) without flashy gradients.
+  - Stock availability displays **`Unlimited`** (`supplierStockUnlimited=true`) vs explicit numeric units remaining (`tabular-nums`), and clearly flags **`SUPPLIER_PROCESSING`** orders awaiting manual supplier completion.
+  - Initial live supplier mode constrains Mini App & Bot checkout inputs cleanly to `qty = 1` and single-item cart submission while displaying `@username` fulfillment notice where applicable.
+
 ## 5. Required Interactive States
 
 Every data-driven screen in both Mini App and Admin Dashboard MUST implement all four states:

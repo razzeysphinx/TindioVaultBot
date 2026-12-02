@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-tindiovault}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -21,7 +21,7 @@ services:
     restart: unless-stopped
     command: redis-server --appendonly yes
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -34,6 +34,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.web
+      target: builder
+    command: ["pnpm", "--filter", "@tindiovault/web", "exec", "next", "dev", "-H", "0.0.0.0", "-p", "3000"]
     restart: unless-stopped
     depends_on:
       postgres:
@@ -46,8 +48,9 @@ services:
       - .env
     environment:
       NODE_ENV: ${NODE_ENV:-development}
-      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/tindiovault?schema=public
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-tindiovault}?schema=public
       REDIS_URL: redis://redis:6379
+      QUEUE_MODE: ${DOCKER_QUEUE_MODE:-bullmq}
       ENABLE_LIVE_PAYMENTS: ${ENABLE_LIVE_PAYMENTS:-false}
       ENABLE_LIVE_SUPPLIER_PURCHASES: ${ENABLE_LIVE_SUPPLIER_PURCHASES:-false}
       SUPPLIER_ADAPTER_MODE: ${SUPPLIER_ADAPTER_MODE:-mock}
@@ -65,9 +68,10 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/tindiovault?schema=public
+      NODE_ENV: ${NODE_ENV:-development}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-tindiovault}?schema=public
       REDIS_URL: redis://redis:6379
-      QUEUE_MODE: bullmq
+      QUEUE_MODE: ${DOCKER_QUEUE_MODE:-bullmq}
       ENABLE_LIVE_PAYMENTS: ${ENABLE_LIVE_PAYMENTS:-false}
       ENABLE_LIVE_SUPPLIER_PURCHASES: ${ENABLE_LIVE_SUPPLIER_PURCHASES:-false}
       SUPPLIER_ADAPTER_MODE: ${SUPPLIER_ADAPTER_MODE:-mock}
@@ -85,9 +89,10 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/tindiovault?schema=public
+      NODE_ENV: ${NODE_ENV:-development}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-tindiovault}?schema=public
       REDIS_URL: redis://redis:6379
-      QUEUE_MODE: bullmq
+      QUEUE_MODE: ${DOCKER_QUEUE_MODE:-bullmq}
       ENABLE_LIVE_PAYMENTS: ${ENABLE_LIVE_PAYMENTS:-false}
       ENABLE_LIVE_SUPPLIER_PURCHASES: ${ENABLE_LIVE_SUPPLIER_PURCHASES:-false}
       SUPPLIER_ADAPTER_MODE: ${SUPPLIER_ADAPTER_MODE:-mock}

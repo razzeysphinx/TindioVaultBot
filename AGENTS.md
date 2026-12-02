@@ -5,8 +5,8 @@ This document governs all engineering agents and human contributors working in t
 ## 1. Mission & Brand Boundary
 
 - **Brand:** TindioVault — an automated Telegram digital-product reseller platform (Telegram Bot, Telegram Mini App, Admin Dashboard, and Background Worker).
-- **Supplier Boundary:** Inspired by `@STOCK_lara_bot` and designed for authorized Stock Lara supplier integration.
-- **No Unverified Endpoints:** Never invent, guess, or hardcode Stock Lara API endpoints, request parameters, or response schemas. Use `MockStockLaraAdapter` for development, staging dry-runs, and automated tests, and keep `HttpStockLaraAdapter` strictly gated behind explicit verified supplier API documentation (`SUPPLIER_API_DOCS_VERIFIED=true`).
+- **Supplier Boundary:** Inspired by `@STOCK_lara_bot` and built around the verified authorized Stock Lara supplier contract.
+- **No Unverified Endpoints or Live Actions Without Approval:** Never invent, guess, or hardcode undocumented Stock Lara API endpoints, request parameters, or response schemas. Use `MockStockLaraAdapter` for development, staging dry-runs, and automated tests, and keep `StockLaraAdapter` (`SUPPLIER_ADAPTER_MODE=http`) strictly gated behind explicit verified supplier configuration (`SUPPLIER_API_DOCS_VERIFIED=true`, `SUPPLIER_LIVE_CONTRACT_CONFIRMED=true`, `SUPPLIER_CURRENCY=USD`, `SUPPLIER_BALANCE_JSON_PATH`, and `SUPPLIER_CATALOG_COMPLETE_CONFIRMED`). Never enable incoming supplier webhooks unless a documented signature header is verified; polling (`/changes` + periodic `/products` + `/order/:id`) is authoritative.
 
 ## 2. Hard Safety Gates (Non-Negotiable)
 
@@ -14,18 +14,21 @@ This document governs all engineering agents and human contributors working in t
    - `ENABLE_LIVE_PAYMENTS` MUST default to `false`.
    - `ENABLE_LIVE_SUPPLIER_PURCHASES` MUST default to `false`.
    - `SUPPLIER_ADAPTER_MODE` MUST default to `mock`.
+   - `SUPPLIER_API_DOCS_VERIFIED`, `SUPPLIER_LIVE_CONTRACT_CONFIRMED`, and `SUPPLIER_CATALOG_COMPLETE_CONFIRMED` MUST default to `false`, with `SUPPLIER_CURRENCY=""` and `SUPPLIER_BALANCE_JSON_PATH=""`.
    - Never enable live mode in `.env.example`, Docker templates, CI workflows, or seed scripts.
+   - Live Stars payments fail closed unless BOTH env gates AND DB settings (`livePaymentsEnabled`, `liveSupplierPurchasesEnabled`, `supplierFxToUsd === 1`), recent `http` sync with positive balance, and a fresh `WorkerHeartbeat` (`<= 120s`) are all satisfied.
 2. **Payment-Before-Supplier Invariant:**
-   - Never submit a supplier purchase order unless payment verification (`PaymentTransaction` with status `VERIFIED` and verified Telegram payment charge IDs) has succeeded inside an atomic database transaction.
+   - Never submit a supplier purchase order unless payment verification (`PaymentTransaction` with status `VERIFIED` and verified Telegram payment charge IDs) has succeeded inside an atomic database transaction with durable `FulfillmentOutbox` persistence.
 3. **Idempotency & Uncertain Order Protection:**
-   - Every checkout, payment confirmation, and supplier fulfillment attempt requires a deterministic idempotency key.
-   - If a supplier order request fails ambiguously (network timeout, HTTP 5xx, connection reset) and transitions to `UNCERTAIN`, **NEVER automatically retry placing a new purchase**. Reconcile the existing order's status via supplier lookup/reconciliation first, or escalate to Admin Failed-Order Review.
-4. **Verified Resale Authorization Gate:**
-   - Products synced from the supplier MUST default to `resaleAuthorized = false` and `isActive = false` unless explicitly verified (`resaleAuthorized = true`).
-   - Bot catalog, Mini App storefront, and checkout MUST reject any product where `resaleAuthorized !== true` or `isActive !== true`.
+   - Every checkout, payment confirmation, refund approval, and supplier fulfillment attempt requires a deterministic idempotency key. Distinct duplicate `telegramPaymentChargeId` events on already-paid orders route to `DuplicatePaymentReview` without extra fulfillment.
+   - If a supplier order or Stars refund request fails ambiguously (network timeout, HTTP 429/5xx, unrecognized payload) and transitions to `UNCERTAIN` (or `SUPPLIER_PROCESSING` for manual fulfillment), **NEVER automatically retry placing a new purchase or re-running the refund**. Reconcile the existing order's status via `GET /order/:id` first (`supplierOrderId`), or escalate to Admin Failed-Order Review.
+4. **Verified Resale Authorization & Initial Live Scope:**
+   - Products synced from the supplier MUST default to `resaleAuthorized = false` and `isActive = false` unless explicitly verified (`resaleAuthorized = true`), and missing products in confirmed complete live snapshots transition to `supplierDeleted = true` & `isActive = false`.
+   - Bot catalog, Mini App storefront, and checkout MUST reject any product where `resaleAuthorized !== true`, `isActive !== true`, `supplierDeleted === true`, `supplierSource !== runtimeMode`, or `deliveryMode === "UNKNOWN"`.
+   - Initial live `http` mode enforces single SKU (`qty = 1`), verified `USD` supplier currency, and customer Telegram `@username` (`buyer_info`).
 5. **Zero Secret Exposure:**
-   - Never expose `BOT_TOKEN`, `SUPPLIER_API_KEY`, `SUPPLIER_API_SECRET`, `DELIVERY_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, `DATABASE_URL`, or `REDIS_URL` in Next.js `NEXT_PUBLIC_*` variables, client bundles, browser storage, server logs, audit logs, error responses, or documentation.
-   - Redact tokens/credentials via `redactSecrets()` before writing logs or audit entries.
+   - Never expose `BOT_TOKEN`, `SUPPLIER_CONNECTION_CODE`, `SUPPLIER_API_BASE_URL`, `SUPPLIER_API_KEY`, `SUPPLIER_API_SECRET`, `DELIVERY_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, `DATABASE_URL`, `REDIS_URL`, or purchased redemption `codes` in Next.js `NEXT_PUBLIC_*` variables, client bundles, browser storage, server logs, audit logs, error responses, or documentation.
+   - Deliver credentials strictly in private chats with `protect_content: true` or via authenticated Mini App reveal, and scrub all logs/errors via `redactSecrets()`.
 
 ## 3. Repository Architecture Rules
 

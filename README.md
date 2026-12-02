@@ -11,15 +11,17 @@ TindioVault is an automated Telegram digital-product reseller platform under Tin
 
 - [AGENTS.md](./AGENTS.md) — Engineering rules, safety invariants, and verification standards
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Architecture diagrams, state machines, security model, and profit formula
+- [STOCK_LARA_INTEGRATION.md](./STOCK_LARA_INTEGRATION.md) — Verified Stock Lara API contract, crash-risk disclosure, read-only probe guide, and GO/NO-GO checklist
+- [AUDIT.md](./AUDIT.md) — Security & Phase 2 readiness audit summary
 - [DESIGN.md](./DESIGN.md) — Design system tokens, accessibility rules, and UI anti-slop standards
 - [TASKS.md](./TASKS.md) — Implementation roadmap and completion log
 
 ## Architecture Summary
 
-- `packages/db` — PostgreSQL Prisma ORM schema, SQL migration (`0001_init`), AES-256-GCM delivery payload encryption, seed script, and embedded PGlite test harness
-- `packages/core` — Zod environment validation, secret redaction, Telegram `initData` HMAC-SHA256 verification, Admin RBAC (`SUPER_ADMIN`, `OPS_MANAGER`, `SUPPORT_AGENT`, `ANALYST`), pricing/profitability engine, `MockStockLaraAdapter`, strictly gated `HttpStockLaraAdapter`, and domain services
-- `apps/bot` — `grammY` Telegram bot (`/start`, inline catalog, categories, search, checkout, Stars `XTR` `pre_checkout_query` & `successful_payment`, encrypted delivery, `/support`, `/paysupport`, `/terms`, refunds, admin alerts)
-- `apps/worker` — BullMQ background workers and repeatable schedulers (catalog sync, stock alerts, reconciliation of uncertain orders, daily business reports)
+- `packages/db` — PostgreSQL Prisma ORM schema, SQL migrations (`0001_init`, `0002_stock_lara_phase2`), AES-256-GCM delivery payload encryption, seed script (`seedProductionBaseline` + dev catalog), and embedded PGlite multi-migration test harness
+- `packages/core` — Zod environment validation, secret redaction (`conn_`, `sk_`, `larastock.store`, `codes`), Telegram `initData` HMAC-SHA256 verification, Admin RBAC, pricing/profitability engine, `MockStockLaraAdapter`, verified `StockLaraAdapter` (`https://larastock.store`), and hardened domain services
+- `apps/bot` — `grammY` Telegram bot (`/start` private-chat guard, catalog/categories/search with `Unlimited`/`Instant`/`Manual` labels, single-unit live Stars `XTR` invoicing, `pre_checkout_query` & `successful_payment`, private `protect_content: true` credential delivery, `/support`, `/paysupport`, `/terms`, refunds, allowlisted `/sync` & `/supplierbalance`)
+- `apps/worker` — BullMQ background workers with Redis leases, distributed supplier RPS limiting, `FulfillmentOutbox` draining, attempt-free stranded order recovery, private delivery notifications, `/changes` cursor polling, reconciliation sweep, `WorkerHeartbeat`, and daily business reports
 - `apps/web` — Next.js App Router storefront (`/miniapp`), administration console (`/admin`), and authenticated API routes (`/api/health`, `/api/miniapp/*`, `/api/admin/*`, `/api/telegram/webhook`, `/api/supplier/webhook`)
 
 ## Local Development Setup
@@ -76,8 +78,8 @@ pnpm test:e2e
 
 ### Topology
 - **Vercel (`apps/web`):** Deploy using `apps/web/vercel.json`. Set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_MINIAPP_URL`, `DATABASE_URL`, `BOT_TOKEN` (server-only), `DELIVERY_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, `TELEGRAM_WEBHOOK_SECRET`, and `SUPPLIER_WEBHOOK_SECRET`.
-- **Railway (`apps/bot`, `apps/worker`):** Deploy separate services using `Dockerfile.bot` and `Dockerfile.worker` connected to managed PostgreSQL (Supabase) and Redis.
-- **Health Checks:** `GET /api/health` verifies database connectivity and exposes non-sensitive adapter/safety state (`200 OK` healthy, `503` degraded).
+- **Railway (`apps/bot`, `apps/worker`):** Deploy separate services using `railway.json` (`Dockerfile.bot`) and `railway.worker.json` (`Dockerfile.worker`) connected to managed PostgreSQL (Supabase) and Redis. Local Docker Compose binds PostgreSQL (`5432`) and Redis (`6379`) to `127.0.0.1`.
+- **Health Checks:** `GET /api/health` returns minimal unauthenticated liveness (`{ ok: true }`) and detailed readiness (`livePaymentsReady`, `workerHeartbeat`, `supplierAdapter`) only to authenticated admin sessions.
 
 ### Database Backup Instructions (Supabase / PostgreSQL)
 1. Enable Point-in-Time Recovery (PITR) and automated daily snapshots in Supabase.
@@ -88,11 +90,13 @@ pnpm test:e2e
 3. Store `DELIVERY_ENCRYPTION_KEY` in an offline vault/secret manager; encrypted order deliveries cannot be decrypted without the matching key version.
 
 ### Production Activation Checklist (Requires Explicit Owner Approval)
-1. Confirm `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm test:e2e`, and `pnpm build` all pass.
-2. Obtain official Stock Lara supplier API documentation and populate `HttpStockLaraAdapter` (`StockLaraVerifiedApiSpec`) with verified endpoints and response schemas.
-3. Generate fresh production secrets (`DELIVERY_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, `TELEGRAM_WEBHOOK_SECRET`, `SUPPLIER_WEBHOOK_SECRET`).
-4. Verify at least one authorized product has `resaleAuthorized=true` in the Admin Console.
-5. Only after explicit approval, set `SUPPLIER_API_DOCS_VERIFIED=true`, `SUPPLIER_ADAPTER_MODE=http`, `ENABLE_LIVE_SUPPLIER_PURCHASES=true`, and `ENABLE_LIVE_PAYMENTS=true`.
+See [STOCK_LARA_INTEGRATION.md](./STOCK_LARA_INTEGRATION.md) for the full GO / NO-GO gate:
+1. Confirm `pnpm build:packages`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, and `pnpm test:e2e` all pass.
+2. Rotate any exposed Stock Lara credentials into secret manager / gitignored `.env`, then execute read-only `node --env-file=.env scripts/stock-lara-probe.mjs`.
+3. Set confirmed `SUPPLIER_CURRENCY="USD"`, `SUPPLIER_BALANCE_JSON_PATH`, `SUPPLIER_API_DOCS_VERIFIED="true"`, `SUPPLIER_LIVE_CONTRACT_CONFIRMED="true"`, and `SUPPLIER_CATALOG_COMPLETE_CONFIRMED`.
+4. Generate fresh production secrets (`DELIVERY_ENCRYPTION_KEY`, `ADMIN_SESSION_SECRET`, `TELEGRAM_WEBHOOK_SECRET`, `ADMIN_SEED_PASSWORD`) and HTTPS URLs.
+5. Verify initial `http` catalog sync, fresh `WorkerHeartbeat`, positive supplier USD balance, and explicit `resaleAuthorized=true` approval in `/admin`.
+6. Only after explicit owner approval, enable `SUPPLIER_ADAPTER_MODE="http"`, `QUEUE_MODE="bullmq"`, `ENABLE_LIVE_SUPPLIER_PURCHASES="true"`, `ENABLE_LIVE_PAYMENTS="true"`, and toggle both live switches in Admin Settings.
 
 ### Rollback Procedure
 1. **Immediate Kill Switch:** Set `ENABLE_LIVE_PAYMENTS=false` and `ENABLE_LIVE_SUPPLIER_PURCHASES=false` in Railway/Vercel and restart services to immediately halt new charges and upstream purchases while preserving order tracking and refunds.

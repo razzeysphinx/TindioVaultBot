@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import {
   createSupplierAdapter,
+  getEnv,
   reconcileOrderWithSupplier,
   recordAuditLog,
   redactString
@@ -15,6 +16,13 @@ const webhookSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  if (getEnv().SUPPLIER_ADAPTER_MODE === "http") {
+    return NextResponse.json(
+      { ok: false, error: "Supplier webhooks disabled; polling active" },
+      { status: 503 }
+    );
+  }
+
   const adapter = createSupplierAdapter();
   const rawBody = await req.text();
   const signature = req.headers.get("x-supplier-signature");
