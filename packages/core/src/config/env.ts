@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { redactString } from "../security/redact.js";
 import { resolveStockLaraCredentials } from "../supplier/credentials.js";
 
 const booleanString = z
@@ -31,10 +32,14 @@ const envSchema = z
 
     ENABLE_LIVE_PAYMENTS: booleanString,
     ENABLE_LIVE_SUPPLIER_PURCHASES: booleanString,
-    SUPPLIER_ADAPTER_MODE: z.enum(["mock", "http"]).default("mock"),
+    SUPPLIER_ADAPTER_MODE: z
+      .enum(["mock", "http"], { errorMap: () => ({ message: "Expected 'mock' or 'http'" }) })
+      .default("mock"),
     SUPPLIER_API_DOCS_VERIFIED: booleanString,
     SUPPLIER_CONNECTION_CODE: z.string().default(""),
-    SUPPLIER_CURRENCY: z.enum(["", "USD"]).default(""),
+    SUPPLIER_CURRENCY: z
+      .enum(["", "USD"], { errorMap: () => ({ message: "Expected '' or 'USD'" }) })
+      .default(""),
     SUPPLIER_BALANCE_JSON_PATH: z.string().default(""),
     SUPPLIER_LIVE_CONTRACT_CONFIRMED: booleanString,
     SUPPLIER_CATALOG_COMPLETE_CONFIRMED: booleanString,
@@ -259,9 +264,12 @@ let cachedEnv: AppEnv | null = null;
 export function parseEnv(rawEnv: Record<string, string | undefined> = process.env): AppEnv {
   const result = envSchema.safeParse(rawEnv);
   if (!result.success) {
-    // Emit only variable names and validation messages — never expose raw env values.
+    // Emit only variable names and sanitized validation messages — never expose raw env values.
     const summary = result.error.issues
-      .map((issue) => `${issue.path.join(".") || "ENV"}: ${issue.message}`)
+      .map((issue) => {
+        const cleanMsg = redactString(issue.message.replace(/,\s*received\s+['"][^'"]*['"]/gi, ""));
+        return `${issue.path.join(".") || "ENV"}: ${cleanMsg}`;
+      })
       .join("; ");
     throw new Error(`Environment validation failed: ${summary}`);
   }

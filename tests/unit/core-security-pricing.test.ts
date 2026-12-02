@@ -73,6 +73,15 @@ describe("Environment safety gates & secret redaction", () => {
     expect(() =>
       parseEnv({ ...prodBase, SUPPLIER_CONNECTION_CODE: "conn_bad_base64_!!!" })
     ).toThrow();
+
+    try {
+      parseEnv({ SUPPLIER_CURRENCY: "conn_super_secret_should_never_echo" });
+      expect.fail("Expected SUPPLIER_CURRENCY validation error");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      expect(msg).not.toContain("conn_");
+      expect(msg).not.toContain("super_secret");
+    }
   });
 
   it("redacts tokens, URL credentials, conn_ strings, larastock domains, codes, and deep objects", () => {
