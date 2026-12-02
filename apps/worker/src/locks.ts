@@ -34,6 +34,23 @@ export async function acquireDistributedRateLimit(
   bucketKey: string,
   maxPerSecond: number
 ): Promise<void> {
+  if (maxPerSecond < 1) {
+    // Support fractional limits such as 0.45 rps (~27/min, safely under 30/min)
+    const maxPerMinute = Math.max(1, Math.floor(maxPerSecond * 60));
+    while (true) {
+      const minWindow = Math.floor(Date.now() / 60_000);
+      const key = `${bucketKey}:m:${minWindow}`;
+      const count = await redis.incr(key);
+      if (count === 1) {
+        await redis.pexpire(key, 65_000);
+      }
+      if (count <= maxPerMinute) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
   const limit = Math.max(1, Math.floor(maxPerSecond));
   while (true) {
     const secWindow = Math.floor(Date.now() / 1000);

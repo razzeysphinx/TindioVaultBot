@@ -12,8 +12,9 @@ export interface SupplierProductDTO {
   supplierCurrency: string;
   stock: number;
   stockUnlimited?: boolean;
-  deliveryMode?: "INSTANT" | "MANUAL";
+  deliveryMode?: "INSTANT" | "MANUAL" | "UNKNOWN";
   resaleAuthorizedBySupplierDocs?: boolean;
+  authorizationNoteHint?: string;
 }
 
 export interface SupplierBalanceDTO {
@@ -95,6 +96,10 @@ export interface SupplierAdapter {
     supplierOrderId?: string;
     idempotencyKey: string;
   }): Promise<SupplierOrderStatusResult>;
-  verifyWebhookSignature(rawBody: string, signatureHeader: string | null): boolean;
+  verifyWebhookSignature(
+    rawBody: string,
+    signatureHeader: string | null,
+    timestampHeader?: string | null
+  ): boolean;
   getHealth(): SupplierAdapterHealth;
 }

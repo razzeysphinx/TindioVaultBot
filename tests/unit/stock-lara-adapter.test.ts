@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { StockLaraAdapter, resolveStockLaraCredentials } from "@tindiovault/core";
 
@@ -99,13 +100,21 @@ describe("StockLaraAdapter read contracts (/products, /balance, /changes)", () =
             your_price: 12.25,
             stock: 7,
             is_manual: true
+          },
+          {
+            _id: "cgpt_week_01",
+            source: "chatgpt_business",
+            name_en: "ChatGPT Business Weekly Seat",
+            your_price: 15,
+            stock: 3,
+            is_manual: true
           }
         ]
       })
     );
 
     const items = await adapter.listProducts();
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(3);
     expect(items[0]).toMatchObject({
       supplierProductId: "prod_alpha",
       stock: 0,
@@ -120,6 +129,10 @@ describe("StockLaraAdapter read contracts (/products, /balance, /changes)", () =
       stock: 7,
       stockUnlimited: false,
       deliveryMode: "MANUAL"
+    });
+    expect(items[2]).toMatchObject({
+      supplierProductId: "cgpt_week_01",
+      deliveryMode: "UNKNOWN"
     });
   });
 
@@ -369,25 +382,76 @@ describe("StockLaraAdapter purchase, uncertainty, and reconciliation contracts",
     }
   });
 
-  it("handles /order/:id reconciliation responses safely and disables webhooks", async () => {
-    const adapter = makeAdapter(async (input) => {
-      const url = String(input);
-      if (url.endsWith("/order/sl_done")) {
-        return jsonResponse(200, {
-          status: "completed",
-          order_id: "sl_done",
-          codes: ["RECONCILED-KEY-77"],
-          total_price: 10
-        });
-      }
-      if (url.endsWith("/order/sl_wait")) {
-        return jsonResponse(200, { status: "pending_manual", order_id: "sl_wait" });
-      }
-      if (url.endsWith("/order/sl_missing")) {
-        return jsonResponse(404, { error: "Not found" });
-      }
-      return jsonResponse(200, { status: "weird_unknown_status" });
-    });
+  it("handles /order/:id reconciliation, Idempotency-Key / 202 pending_verification, ChatGPT guard, and HMAC webhooks", async () => {
+    let seenIdemHeader: string | undefined;
+    const webhookSecret = "whsec_test_secret_0123456789abcdef";
+
+    const adapter = makeAdapter(
+      async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/products")) {
+          return jsonResponse(200, {
+            success: true,
+            products: [
+              { id: "prod_1", name_en: "Demo SKU", your_price: 10, stock: 5, is_manual: false }
+            ]
+          });
+        }
+        if (url.endsWith("/balance")) {
+          return jsonResponse(200, { balance: 100 });
+        }
+        if (url.endsWith("/purchase")) {
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          seenIdemHeader = headers["Idempotency-Key"];
+          return jsonResponse(202, {
+            success: true,
+            status: "pending_verification",
+            order_id: "sl_202_ref"
+          });
+        }
+        if (url.endsWith("/order/sl_done")) {
+          return jsonResponse(200, {
+            success: true,
+            order: {
+              status: "completed",
+              order_id: "sl_done",
+              codes: ["RECONCILED-KEY-77"],
+              total_price: 10
+            }
+          });
+        }
+        if (url.endsWith("/order/sl_wait")) {
+          return jsonResponse(200, { status: "pending_verification", order_id: "sl_wait" });
+        }
+        if (url.endsWith("/order/sl_missing")) {
+          return jsonResponse(404, { error: "Not found" });
+        }
+        return jsonResponse(200, { status: "weird_unknown_status" });
+      },
+      { webhookSecret }
+    );
+
+    expect(adapter.supportsIdempotentCreate()).toBe(true);
+    expect(
+      await adapter.createOrder({
+        idempotencyKey: "idem-req-202",
+        supplierProductId: "prod_1",
+        quantity: 1,
+        expectedMaxUnitCostUsd: 10,
+        buyerInfo: "@buyer"
+      })
+    ).toMatchObject({ outcome: "PROCESSING", supplierOrderId: "sl_202_ref" });
+    expect(seenIdemHeader).toBe("idem-req-202");
+
+    expect(
+      await adapter.createOrder({
+        idempotencyKey: "idem-cgpt",
+        supplierProductId: "cgpt_abc_123",
+        quantity: 1,
+        expectedMaxUnitCostUsd: 15,
+        buyerInfo: "@buyer"
+      })
+    ).toMatchObject({ outcome: "DEFINITIVE_FAILURE", errorCode: "UNSUPPORTED_EMAIL_PRODUCT" });
 
     expect(await adapter.getOrderStatus({ idempotencyKey: "x" })).toMatchObject({
       found: false,
@@ -409,6 +473,16 @@ describe("StockLaraAdapter purchase, uncertainty, and reconciliation contracts",
     await expect(
       adapter.getOrderStatus({ supplierOrderId: "sl_bad", idempotencyKey: "x" })
     ).rejects.toThrow(/Unmapped supplier order status/);
+
+    // Webhook signature verification (HMAC-SHA256 timestamp + body)
     expect(adapter.verifyWebhookSignature("{}", "sig")).toBe(false);
+    const body = JSON.stringify({ event_type: "stock.sold", product_id: "prod_1" });
+    const nowTs = String(Math.floor(Date.now() / 1000));
+    const sigHex = createHmac("sha256", webhookSecret)
+      .update(`${nowTs}.${body}`)
+      .digest("hex");
+    expect(adapter.verifyWebhookSignature(body, `sha256=${sigHex}`, nowTs)).toBe(true);
+    expect(adapter.verifyWebhookSignature(body, `sha256=${sigHex}`, "1000000000")).toBe(false);
+    expect(adapter.verifyWebhookSignature(body, "sha256=deadbeef", nowTs)).toBe(false);
   });
 });

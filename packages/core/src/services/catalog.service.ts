@@ -249,7 +249,11 @@ export async function syncCatalogFromSupplier(
         if (sp.supplierCurrency !== "USD") {
           throw new Error(`Unsupported supplier currency ${sp.supplierCurrency}`);
         }
-        if (sp.deliveryMode !== "INSTANT" && sp.deliveryMode !== "MANUAL") {
+        if (
+          sp.deliveryMode !== "INSTANT" &&
+          sp.deliveryMode !== "MANUAL" &&
+          sp.deliveryMode !== "UNKNOWN"
+        ) {
           throw new Error(`Unknown delivery mode for ${sp.supplierProductId}`);
         }
       }
@@ -321,7 +325,8 @@ export async function syncCatalogFromSupplier(
               // Newly synced products NEVER auto-authorize or publish
               resaleAuthorized: false,
               isActive: false,
-              authorizationNote: "Pending operator resale authorization review",
+              authorizationNote:
+                sp.authorizationNoteHint ?? "Pending operator resale authorization review",
               lastSyncedAt: new Date()
             }
           });

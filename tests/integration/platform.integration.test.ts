@@ -703,6 +703,41 @@ describe("TindioVault PostgreSQL integration flows", () => {
       expect(deletedProd.isActive).toBe(false);
       const publicList = await listPublicProducts(prisma);
       expect(publicList.items.some((p) => p.id === instantProd.id)).toBe(false);
+
+      // Email-seat SKU mapped with deliveryMode=UNKNOWN stays hidden and blocked from checkout
+      httpProducts.push({
+        supplierProductId: "cgpt_week_demo",
+        skuHint: "SL-CGPT-DEMO",
+        title: "ChatGPT Business Weekly",
+        categorySlug: "stock-lara",
+        categoryName: "Digital Products",
+        shortDescription: "Email invite seat",
+        description: "Email invite seat",
+        supplierCostDecimal: 15,
+        supplierCurrency: "USD",
+        stock: 5,
+        stockUnlimited: false,
+        deliveryMode: "UNKNOWN",
+        authorizationNoteHint: "ChatGPT Business email-seat SKU unsupported"
+      });
+      await syncCatalogFromSupplier(prisma, httpAdapter, { actorType: "SYSTEM", actorId: "test" });
+      const cgptProd = await prisma.product.findUniqueOrThrow({
+        where: { supplierProductId: "cgpt_week_demo" }
+      });
+      expect(cgptProd.deliveryMode).toBe("UNKNOWN");
+      expect(cgptProd.resaleAuthorized).toBe(false);
+      expect(cgptProd.isActive).toBe(false);
+      await prisma.product.update({
+        where: { id: cgptProd.id },
+        data: { resaleAuthorized: true, isActive: true }
+      });
+      await expect(
+        createCheckoutOrder(prisma, {
+          userId: user.id,
+          items: [{ productId: cgptProd.id, quantity: 1 }],
+          source: "MINIAPP"
+        })
+      ).rejects.toThrow(CheckoutValidationError);
     } finally {
       process.env = prevEnv;
       resetEnvCache();

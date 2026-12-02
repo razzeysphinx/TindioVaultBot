@@ -42,7 +42,8 @@ export function createSupplierAdapter(options?: {
       currency: env.SUPPLIER_CURRENCY,
       balanceJsonPath: env.SUPPLIER_BALANCE_JSON_PATH,
       timeoutMs: env.SUPPLIER_TIMEOUT_MS,
-      rateLimitRps: env.SUPPLIER_RATE_LIMIT_RPS,
+      rateLimitRps: Math.min(env.SUPPLIER_RATE_LIMIT_RPS, 0.45),
+      webhookSecret: env.SUPPLIER_WEBHOOK_SECRET,
       acquireRateLimit: registeredAcquireRateLimit
     });
   }

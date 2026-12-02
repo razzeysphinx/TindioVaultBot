@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { StockLaraCredentials } from "./credentials.js";
 import type {
@@ -13,18 +13,25 @@ import type {
 import { CircuitBreaker, TokenBucketRateLimiter } from "./resilience.js";
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_WEBHOOK_SKEW_SECONDS = 300;
 const money = z.number().finite().nonnegative();
 const identifier = z.string().min(1).max(128);
 
-const rawProduct = z.object({
-  id: identifier,
-  name_ar: z.string().optional(),
-  name_en: z.string().min(1),
-  desc_en: z.string().optional(),
-  your_price: money,
-  stock: z.union([z.number().int().nonnegative().max(2147483647), z.literal("unlimited")]),
-  is_manual: z.boolean()
-});
+const rawProduct = z
+  .object({
+    id: identifier.optional(),
+    _id: identifier.optional(),
+    source: z.string().optional(),
+    name_ar: z.string().optional(),
+    name_en: z.string().min(1),
+    desc_en: z.string().optional(),
+    your_price: money,
+    stock: z.union([z.number().int().nonnegative().max(2147483647), z.literal("unlimited")]),
+    is_manual: z.boolean()
+  })
+  .refine((p) => Boolean(p.id ?? p._id), {
+    message: "Supplier product requires id or _id"
+  });
 
 const productsResponse = z.object({
   success: z.literal(true),
@@ -41,19 +48,22 @@ const purchaseCompleted = z.object({
 
 const purchasePending = z.object({
   success: z.literal(true),
-  status: z.literal("pending_manual"),
+  status: z.enum(["pending_manual", "pending_verification"]),
   order_id: identifier,
-  total_price: money
+  total_price: money.optional()
 });
 
-// The supplier has not supplied an exhaustive order-details schema. Only accept the
-// direct fields described in its example; wrapped or other status responses require mapping.
 const orderDetail = z.object({
   status: z.string(),
   order_id: identifier.optional(),
   codes: z.array(z.string().min(1)).optional(),
   total_price: money.optional(),
   success: z.boolean().optional()
+});
+
+const wrappedOrderDetail = z.object({
+  success: z.boolean().optional(),
+  order: orderDetail
 });
 
 const changesResponse = z.object({
@@ -80,6 +90,7 @@ type Options = {
   balanceJsonPath: string;
   timeoutMs: number;
   rateLimitRps: number;
+  webhookSecret?: string;
   fetcher?: typeof fetch;
   acquireRateLimit?: DistributedAcquireFn;
 };
@@ -120,7 +131,7 @@ export class StockLaraAdapter implements SupplierAdapter {
   }
 
   supportsIdempotentCreate(): boolean {
-    return false;
+    return true;
   }
 
   private assertRead(): void {
@@ -138,7 +149,8 @@ export class StockLaraAdapter implements SupplierAdapter {
   private async request(
     method: "GET" | "POST",
     path: string,
-    body?: unknown
+    body?: unknown,
+    extraHeaders?: Record<string, string>
   ): Promise<ResponseData> {
     this.assertRead();
     if (this.options.acquireRateLimit) {
@@ -163,7 +175,8 @@ export class StockLaraAdapter implements SupplierAdapter {
           headers: {
             Authorization: `Bearer ${this.options.credentials.apiKey}`,
             Accept: "application/json",
-            ...(method === "POST" ? { "Content-Type": "application/json" } : {})
+            ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+            ...(extraHeaders ?? {})
           },
           ...(method === "POST" ? { body: JSON.stringify(body) } : {})
         }
@@ -216,13 +229,16 @@ export class StockLaraAdapter implements SupplierAdapter {
 
     const ids = new Set<string>();
     return parsed.data.products.map((p) => {
-      if (ids.has(p.id)) {
+      const productId = (p.id ?? p._id)!;
+      if (ids.has(productId)) {
         throw new Error("Duplicate supplier product ID in snapshot");
       }
-      ids.add(p.id);
-      const stableSku = `SL-${createHash("sha256").update(p.id).digest("hex").slice(0, 24)}`;
+      ids.add(productId);
+      const stableSku = `SL-${createHash("sha256").update(productId).digest("hex").slice(0, 24)}`;
+      const isEmailSeatSku =
+        p.source === "chatgpt_business" || productId.startsWith("cgpt_");
       return {
-        supplierProductId: p.id,
+        supplierProductId: productId,
         skuHint: stableSku,
         title: p.name_en,
         categorySlug: "stock-lara",
@@ -233,7 +249,13 @@ export class StockLaraAdapter implements SupplierAdapter {
         supplierCurrency: "USD",
         stock: p.stock === "unlimited" ? 0 : p.stock,
         stockUnlimited: p.stock === "unlimited",
-        deliveryMode: p.is_manual ? "MANUAL" : "INSTANT"
+        deliveryMode: isEmailSeatSku ? "UNKNOWN" : p.is_manual ? "MANUAL" : "INSTANT",
+        ...(isEmailSeatSku
+          ? {
+              authorizationNoteHint:
+                "ChatGPT Business seat SKU requires customer email; disabled in Telegram @username checkout"
+            }
+          : {})
       };
     });
   }
@@ -304,6 +326,10 @@ export class StockLaraAdapter implements SupplierAdapter {
       return rejected("UNSUPPORTED_QUANTITY_OR_BUYER");
     }
 
+    if (input.supplierProductId.startsWith("cgpt_")) {
+      return rejected("UNSUPPORTED_EMAIL_PRODUCT");
+    }
+
     if (!Number.isFinite(input.expectedMaxUnitCostUsd) || input.expectedMaxUnitCostUsd < 0) {
       return rejected("INVALID_COST_LIMIT");
     }
@@ -316,6 +342,9 @@ export class StockLaraAdapter implements SupplierAdapter {
       );
       if (!p || !(p.stockUnlimited || p.stock >= 1)) {
         return rejected("OUT_OF_STOCK_BEFORE_PURCHASE");
+      }
+      if (p.deliveryMode === "UNKNOWN") {
+        return rejected("UNSUPPORTED_EMAIL_PRODUCT");
       }
       if (p.supplierCostDecimal > input.expectedMaxUnitCostUsd) {
         return rejected("COST_CHANGED");
@@ -330,11 +359,16 @@ export class StockLaraAdapter implements SupplierAdapter {
 
     let r: ResponseData;
     try {
-      r = await this.request("POST", "/purchase", {
-        product_id: input.supplierProductId,
-        qty: input.quantity,
-        buyer_info: input.buyerInfo
-      });
+      r = await this.request(
+        "POST",
+        "/purchase",
+        {
+          product_id: input.supplierProductId,
+          qty: input.quantity,
+          buyer_info: input.buyerInfo
+        },
+        { "Idempotency-Key": input.idempotencyKey }
+      );
     } catch {
       return uncertain("PURCHASE_TRANSPORT_OR_PARSE_ERROR");
     }
@@ -362,7 +396,7 @@ export class StockLaraAdapter implements SupplierAdapter {
 
     if (
       error.success &&
-      (r.status < 300 || r.status === 400 || r.status === 409 || r.status === 422)
+      (r.status < 300 || r.status === 400 || r.status === 404 || r.status === 409 || r.status === 422)
     ) {
       if (error.data.error === "Insufficient balance") {
         return rejected("SUPPLIER_INSUFFICIENT_BALANCE");
@@ -370,10 +404,28 @@ export class StockLaraAdapter implements SupplierAdapter {
       if (error.data.error === "Not enough stock") {
         return rejected("SUPPLIER_OUT_OF_STOCK");
       }
+      if (error.data.error === "Product not found") {
+        return rejected("SUPPLIER_PRODUCT_NOT_FOUND");
+      }
     }
 
     if (r.status >= 300) {
       return uncertain(`PURCHASE_HTTP_${r.status}`);
+    }
+
+    const pending = purchasePending.safeParse(r.body);
+    if (pending.success) {
+      return {
+        outcome: "PROCESSING",
+        supplierOrderId: pending.data.order_id,
+        ...(pending.data.total_price !== undefined
+          ? { unitCostDecimal: pending.data.total_price / input.quantity }
+          : {})
+      };
+    }
+
+    if (r.status === 202) {
+      return uncertain("PURCHASE_PENDING_VERIFICATION_NO_ORDER_ID");
     }
 
     const completed = purchaseCompleted.safeParse(r.body);
@@ -384,15 +436,6 @@ export class StockLaraAdapter implements SupplierAdapter {
         deliveryPayload: { codes: completed.data.codes },
         deliverySummary: "Digital redemption code delivered",
         unitCostDecimal: completed.data.total_price / input.quantity
-      };
-    }
-
-    const pending = purchasePending.safeParse(r.body);
-    if (pending.success) {
-      return {
-        outcome: "PROCESSING",
-        supplierOrderId: pending.data.order_id,
-        unitCostDecimal: pending.data.total_price / input.quantity
       };
     }
 
@@ -428,16 +471,18 @@ export class StockLaraAdapter implements SupplierAdapter {
       throw new Error("Supplier order lookup failed");
     }
 
-    const parsed = orderDetail.safeParse(r.body);
-    if (
-      !parsed.success ||
-      parsed.data.success === false ||
-      (parsed.data.order_id && parsed.data.order_id !== ref)
-    ) {
+    const flatParsed = orderDetail.safeParse(r.body);
+    const wrappedParsed = wrappedOrderDetail.safeParse(r.body);
+    const d = flatParsed.success
+      ? flatParsed.data
+      : wrappedParsed.success && wrappedParsed.data.success !== false
+        ? wrappedParsed.data.order
+        : null;
+
+    if (!d || d.success === false || (d.order_id && d.order_id !== ref)) {
       throw new Error("Unexpected supplier order details");
     }
 
-    const d = parsed.data;
     if (d.status === "completed" && d.codes?.length) {
       return {
         found: true,
@@ -449,7 +494,7 @@ export class StockLaraAdapter implements SupplierAdapter {
       };
     }
 
-    if (d.status === "pending_manual") {
+    if (d.status === "pending_manual" || d.status === "pending_verification") {
       return {
         found: true,
         status: "PROCESSING",
@@ -478,9 +523,36 @@ export class StockLaraAdapter implements SupplierAdapter {
     };
   }
 
-  // No verified signing mechanism; polling is authoritative until supplier confirms one.
-  verifyWebhookSignature(_rawBody: string, _signatureHeader: string | null): boolean {
-    return false;
+  // Verified against API_DOCS.md: X-Webhook-Timestamp + "." + rawBody signed with HMAC-SHA256 ("sha256=<hex>")
+  verifyWebhookSignature(
+    rawBody: string,
+    signatureHeader: string | null,
+    timestampHeader?: string | null
+  ): boolean {
+    const secret = this.options.webhookSecret?.trim();
+    if (!secret || !signatureHeader || !timestampHeader) {
+      return false;
+    }
+
+    if (!/^\d{9,13}$/.test(timestampHeader.trim())) {
+      return false;
+    }
+    const tsSec = Number(timestampHeader.trim());
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(tsSec) || Math.abs(nowSec - tsSec) > MAX_WEBHOOK_SKEW_SECONDS) {
+      return false;
+    }
+
+    const expectedHex = createHmac("sha256", secret)
+      .update(Buffer.concat([Buffer.from(`${timestampHeader.trim()}.`), Buffer.from(rawBody, "utf8")]))
+      .digest("hex");
+    const expectedHeader = Buffer.from(`sha256=${expectedHex}`, "utf8");
+    const received = Buffer.from(signatureHeader.trim().toLowerCase(), "utf8");
+
+    if (expectedHeader.length !== received.length) {
+      return false;
+    }
+    return timingSafeEqual(expectedHeader, received);
   }
 
   getHealth(): SupplierAdapterHealth {
