@@ -2,6 +2,7 @@ import type { AdminRole, DeliveryMode, MarkupType, Prisma, PrismaClient } from "
 import { getEnv } from "../config/env.js";
 import { calculateSellingPriceXtr } from "../pricing/pricing-engine.js";
 import { assertPermission } from "../security/rbac.js";
+import { SupplierCatalogUnchangedError } from "../supplier/stock-lara-adapter.js";
 import type { SupplierAdapter } from "../supplier/types.js";
 import { recordAuditLog } from "./audit.service.js";
 import { hasStock } from "./inventory-policy.js";
@@ -482,6 +483,42 @@ export async function syncCatalogFromSupplier(
 
     return result;
   } catch (err) {
+    if (err instanceof SupplierCatalogUnchangedError) {
+      const existingCount = await prisma.product.count({
+        where: { supplierSource: adapter.mode, supplierDeleted: false }
+      });
+      if (existingCount > 0) {
+        const [settings, balance] = await Promise.all([
+          prisma.businessSetting.findUnique({ where: { id: "default" } }),
+          adapter.getBalance().catch(() => null)
+        ]);
+        const availableBalanceUsd = balance ? balance.availableBalanceUsd : null;
+        const lowBalanceThreshold = Number(settings?.lowSupplierBalanceUsd ?? 50);
+        await prisma.supplierSyncLog.update({
+          where: { id: syncLog.id },
+          data: {
+            status: "SUCCEEDED",
+            productsSynced: existingCount,
+            productsCreated: 0,
+            productsUpdated: 0,
+            supplierBalanceUsd: availableBalanceUsd,
+            finishedAt: new Date()
+          }
+        });
+        return {
+          syncLogId: syncLog.id,
+          productsSynced: existingCount,
+          productsCreated: 0,
+          productsUpdated: 0,
+          stockAlertsTriggered: 0,
+          lowStockProducts: [],
+          supplierBalanceUsd: availableBalanceUsd,
+          lowSupplierBalanceAlert:
+            availableBalanceUsd !== null && availableBalanceUsd < lowBalanceThreshold
+        };
+      }
+    }
+
     const message = err instanceof Error ? err.message : "Unknown catalog sync error";
     await prisma.supplierSyncLog.update({
       where: { id: syncLog.id },

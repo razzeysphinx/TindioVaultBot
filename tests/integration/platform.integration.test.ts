@@ -4,6 +4,7 @@ import {
   ForbiddenError,
   MockStockLaraAdapter,
   PaymentNotVerifiedError,
+  SupplierCatalogUnchangedError,
   type SupplierAdapter,
   adminSetProductAuthorization,
   createCheckoutOrder,
@@ -738,6 +739,20 @@ describe("TindioVault PostgreSQL integration flows", () => {
           source: "MINIAPP"
         })
       ).rejects.toThrow(CheckoutValidationError);
+
+      // 304 Not Modified without cache succeeds without deleting existing http catalog
+      const notModifiedAdapter: SupplierAdapter = {
+        ...httpAdapter,
+        listProducts: async () => {
+          throw new SupplierCatalogUnchangedError();
+        }
+      };
+      const unchangedSync = await syncCatalogFromSupplier(prisma, notModifiedAdapter, {
+        actorType: "SYSTEM",
+        actorId: "test-304"
+      });
+      expect(unchangedSync.productsSynced).toBeGreaterThan(0);
+      expect(unchangedSync.supplierBalanceUsd).toBe(100);
     } finally {
       process.env = prevEnv;
       resetEnvCache();

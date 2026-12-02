@@ -21,22 +21,37 @@ const rawProduct = z
   .object({
     id: identifier.optional(),
     _id: identifier.optional(),
-    source: z.string().optional(),
-    name_ar: z.string().optional(),
-    name_en: z.string().min(1),
-    desc_en: z.string().optional(),
-    your_price: money,
+    source: z.string().nullable().optional(),
+    name_ar: z.string().nullable().optional(),
+    name_en: z.string().nullable().optional(),
+    desc_en: z.string().nullable().optional(),
+    your_price: money.nullable().optional(),
+    store_price: money.nullable().optional(),
     stock: z.union([z.number().int().nonnegative().max(2147483647), z.literal("unlimited")]),
     is_manual: z.boolean()
   })
   .refine((p) => Boolean(p.id ?? p._id), {
     message: "Supplier product requires id or _id"
+  })
+  .refine((p) => typeof p.your_price === "number" || typeof p.store_price === "number", {
+    message: "Supplier product requires your_price or store_price"
   });
 
 const productsResponse = z.object({
   success: z.literal(true),
   products: z.array(rawProduct)
 });
+
+const singleProductResponse = z.object({
+  success: z.literal(true),
+  product: rawProduct
+});
+
+export class SupplierCatalogUnchangedError extends Error {
+  constructor() {
+    super("Supplier returned 304 Not Modified without a cached catalog snapshot");
+  }
+}
 
 const purchaseCompleted = z.object({
   success: z.literal(true),
@@ -125,6 +140,8 @@ export class StockLaraAdapter implements SupplierAdapter {
   readonly mode = "http" as const;
   private readonly limiter: TokenBucketRateLimiter;
   private readonly circuit = new CircuitBreaker(5, 30_000);
+  private lastProductsCache: SupplierProductDTO[] | null = null;
+  private lastProductsEtag: string | null = null;
 
   constructor(private readonly options: Options) {
     this.limiter = new TokenBucketRateLimiter(options.rateLimitRps);
@@ -188,8 +205,12 @@ export class StockLaraAdapter implements SupplierAdapter {
 
     if (response.status >= 500 || response.status === 429) {
       this.circuit.recordFailure(`HTTP_${response.status}`);
-    } else if (response.ok) {
+    } else if (response.ok || response.status === 304) {
       this.circuit.recordSuccess();
+    }
+
+    if (response.status === 304) {
+      return { status: 304, body: null };
     }
 
     let parsed: unknown;
@@ -198,7 +219,43 @@ export class StockLaraAdapter implements SupplierAdapter {
     } catch {
       throw new Error("Supplier returned invalid JSON");
     }
+    if (method === "GET" && path === "/products") {
+      const etag = response.headers?.get?.("etag");
+      if (etag) {
+        this.lastProductsEtag = etag;
+      }
+    }
     return { status: response.status, body: parsed };
+  }
+
+  private mapRawProduct(p: z.infer<typeof rawProduct>): SupplierProductDTO {
+    const productId = (p.id ?? p._id)!;
+    const stableSku = `SL-${createHash("sha256").update(productId).digest("hex").slice(0, 24)}`;
+    const isEmailSeatSku =
+      p.source === "chatgpt_business" || productId.startsWith("cgpt_");
+    const effectiveCost = (p.your_price ?? p.store_price)!;
+    const title = p.name_en?.trim() || p.name_ar?.trim() || productId;
+    const desc = p.desc_en ?? "";
+    return {
+      supplierProductId: productId,
+      skuHint: stableSku,
+      title,
+      categorySlug: "stock-lara",
+      categoryName: "Digital Products",
+      shortDescription: desc.slice(0, 180),
+      description: desc,
+      supplierCostDecimal: effectiveCost,
+      supplierCurrency: "USD",
+      stock: p.stock === "unlimited" ? 0 : p.stock,
+      stockUnlimited: p.stock === "unlimited",
+      deliveryMode: isEmailSeatSku ? "UNKNOWN" : p.is_manual ? "MANUAL" : "INSTANT",
+      ...(isEmailSeatSku
+        ? {
+            authorizationNoteHint:
+              "ChatGPT Business seat SKU requires customer email; disabled in Telegram @username checkout"
+          }
+        : {})
+    };
   }
 
   private async get(path: string): Promise<unknown> {
@@ -211,7 +268,14 @@ export class StockLaraAdapter implements SupplierAdapter {
 
   async authenticate(): Promise<{ ok: boolean; message: string }> {
     try {
-      const parsed = productsResponse.safeParse(await this.get("/products"));
+      const r = await this.request("GET", "/products");
+      if (r.status === 304) {
+        return { ok: true, message: "Product endpoint authenticated (304 Not Modified)" };
+      }
+      if (r.status < 200 || r.status >= 300) {
+        return { ok: false, message: `Product endpoint returned HTTP ${r.status}` };
+      }
+      const parsed = productsResponse.safeParse(r.body);
       return parsed.success
         ? { ok: true, message: "Product endpoint authenticated" }
         : { ok: false, message: "Product response did not match contract" };
@@ -222,48 +286,65 @@ export class StockLaraAdapter implements SupplierAdapter {
 
   async listProducts(): Promise<SupplierProductDTO[]> {
     this.assertCurrency();
-    const parsed = productsResponse.safeParse(await this.get("/products"));
+    const r = await this.request(
+      "GET",
+      "/products",
+      undefined,
+      this.lastProductsEtag ? { "If-None-Match": this.lastProductsEtag } : undefined
+    );
+    if (r.status === 304) {
+      if (this.lastProductsCache) {
+        return this.lastProductsCache;
+      }
+      throw new SupplierCatalogUnchangedError();
+    }
+    if (r.status < 200 || r.status >= 300) {
+      throw new Error(`Supplier read failed (HTTP ${r.status})`);
+    }
+
+    const parsed = productsResponse.safeParse(r.body);
     if (!parsed.success) {
       throw new Error("Unexpected supplier product response");
     }
 
     const ids = new Set<string>();
-    return parsed.data.products.map((p) => {
-      const productId = (p.id ?? p._id)!;
-      if (ids.has(productId)) {
+    const mapped = parsed.data.products.map((p) => {
+      const dto = this.mapRawProduct(p);
+      if (ids.has(dto.supplierProductId)) {
         throw new Error("Duplicate supplier product ID in snapshot");
       }
-      ids.add(productId);
-      const stableSku = `SL-${createHash("sha256").update(productId).digest("hex").slice(0, 24)}`;
-      const isEmailSeatSku =
-        p.source === "chatgpt_business" || productId.startsWith("cgpt_");
-      return {
-        supplierProductId: productId,
-        skuHint: stableSku,
-        title: p.name_en,
-        categorySlug: "stock-lara",
-        categoryName: "Digital Products",
-        shortDescription: (p.desc_en ?? "").slice(0, 180),
-        description: p.desc_en ?? "",
-        supplierCostDecimal: p.your_price,
-        supplierCurrency: "USD",
-        stock: p.stock === "unlimited" ? 0 : p.stock,
-        stockUnlimited: p.stock === "unlimited",
-        deliveryMode: isEmailSeatSku ? "UNKNOWN" : p.is_manual ? "MANUAL" : "INSTANT",
-        ...(isEmailSeatSku
-          ? {
-              authorizationNoteHint:
-                "ChatGPT Business seat SKU requires customer email; disabled in Telegram @username checkout"
-            }
-          : {})
-      };
+      ids.add(dto.supplierProductId);
+      return dto;
     });
+    this.lastProductsCache = mapped;
+    return mapped;
+  }
+
+  private async getSingleProduct(supplierProductId: string): Promise<SupplierProductDTO | null> {
+    this.assertCurrency();
+    if (!identifier.safeParse(supplierProductId).success) {
+      return null;
+    }
+    const r = await this.request("GET", `/product/${encodeURIComponent(supplierProductId)}`);
+    if (r.status === 404) {
+      return null;
+    }
+    if (r.status < 200 || r.status >= 300) {
+      throw new Error(`Supplier read failed (HTTP ${r.status})`);
+    }
+    const wrapped = singleProductResponse.safeParse(r.body);
+    if (wrapped.success) {
+      return this.mapRawProduct(wrapped.data.product);
+    }
+    const direct = rawProduct.safeParse(r.body);
+    if (direct.success) {
+      return this.mapRawProduct(direct.data);
+    }
+    throw new Error("Unexpected single product response");
   }
 
   async getProductStock(supplierProductId: string) {
-    const p = (await this.listProducts()).find(
-      (x) => x.supplierProductId === supplierProductId
-    );
+    const p = await this.getSingleProduct(supplierProductId);
     return {
       supplierProductId,
       stock: p?.stock ?? 0,
@@ -334,12 +415,9 @@ export class StockLaraAdapter implements SupplierAdapter {
       return rejected("INVALID_COST_LIMIT");
     }
 
-    // Recheck immediately before purchase. A supplier-side price cap is not documented;
-    // this local check cannot make the supplier price atomic. Owner must accept residual risk.
+    // Recheck single item immediately before purchase (avoids /products 304 cache & 332KB transfer).
     try {
-      const p = (await this.listProducts()).find(
-        (x) => x.supplierProductId === input.supplierProductId
-      );
+      const p = await this.getSingleProduct(input.supplierProductId);
       if (!p || !(p.stockUnlimited || p.stock >= 1)) {
         return rejected("OUT_OF_STOCK_BEFORE_PURCHASE");
       }

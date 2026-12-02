@@ -1,6 +1,10 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { StockLaraAdapter, resolveStockLaraCredentials } from "@tindiovault/core";
+import {
+  StockLaraAdapter,
+  SupplierCatalogUnchangedError,
+  resolveStockLaraCredentials
+} from "@tindiovault/core";
 
 const TEST_URL = "https://larastock.store/api/merchant-demo";
 const TEST_KEY = "sk_test_supplier_key_1234567890";
@@ -136,6 +140,40 @@ describe("StockLaraAdapter read contracts (/products, /balance, /changes)", () =
     });
   });
 
+  it("uses store_price when your_price is null and handles HTTP 304 Not Modified safely", async () => {
+    let call = 0;
+    const cachedAdapter = makeAdapter(async () => {
+      call += 1;
+      if (call === 1) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            products: [
+              {
+                id: "store_only_1",
+                name_en: "Store Priced Item",
+                store_price: 6.75,
+                your_price: null,
+                stock: 12,
+                is_manual: false
+              }
+            ]
+          }),
+          { status: 200, headers: { "Content-Type": "application/json", etag: 'W/"abc"' } }
+        );
+      }
+      return new Response(null, { status: 304 });
+    });
+
+    const first = await cachedAdapter.listProducts();
+    expect(first[0]?.supplierCostDecimal).toBe(6.75);
+    const second = await cachedAdapter.listProducts();
+    expect(second).toEqual(first);
+
+    const cold304 = makeAdapter(async () => new Response(null, { status: 304 }));
+    await expect(cold304.listProducts()).rejects.toThrow(SupplierCatalogUnchangedError);
+  });
+
   it("rejects unconfirmed currency, malformed product schemas, duplicate IDs, oversized bodies, and HTTP errors", async () => {
     const unconfirmedCurrency = makeAdapter(async () => jsonResponse(200, { success: true, products: [] }), {
       currency: ""
@@ -210,6 +248,19 @@ describe("StockLaraAdapter read contracts (/products, /balance, /changes)", () =
 
 describe("StockLaraAdapter purchase, uncertainty, and reconciliation contracts", () => {
   function standardReadRoute(url: string, opts?: { stock?: number | "unlimited"; price?: number; balance?: number }) {
+    if (url.endsWith("/product/prod_1")) {
+      return jsonResponse(200, {
+        success: true,
+        product: {
+          id: "prod_1",
+          name_en: "Demo SKU",
+          store_price: opts?.price ?? 10,
+          your_price: null,
+          stock: opts?.stock ?? 5,
+          is_manual: false
+        }
+      });
+    }
     if (url.endsWith("/products")) {
       return jsonResponse(200, {
         success: true,
@@ -389,7 +440,20 @@ describe("StockLaraAdapter purchase, uncertainty, and reconciliation contracts",
     const adapter = makeAdapter(
       async (input, init) => {
         const url = String(input);
-        if (url.endsWith("/products")) {
+        if (url.endsWith("/product/prod_1")) {
+          return jsonResponse(200, {
+            success: true,
+            product: {
+              id: "prod_1",
+              name_en: "Demo SKU",
+              store_price: 10,
+              your_price: null,
+              stock: 5,
+              is_manual: false
+            }
+          });
+        }
+    if (url.endsWith("/products")) {
           return jsonResponse(200, {
             success: true,
             products: [
