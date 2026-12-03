@@ -65,7 +65,7 @@ export async function processOrderFulfillment(
     throw new PaymentNotVerifiedError(orderId);
   }
 
-  // HARD INVARIANT: Never automatically retry an uncertain purchase
+  // HARD INVARIANT: Never automatically retry an uncertain or in-flight purchase
   const hasUncertainAttempt = preCheck.supplierAttempts.some(
     (a) => a.status === "UNCERTAIN" || a.status === "IN_FLIGHT"
   );
@@ -96,35 +96,72 @@ export async function processOrderFulfillment(
     };
   }
 
-  // Safety gate: if adapter is HTTP, verify live supplier purchases are explicitly enabled
+  const settings = await prisma.businessSetting.findUnique({ where: { id: "default" } });
+
+  // Live HTTP safety gate: enforce all prerequisites before making ANY upstream POST
   if (adapter.mode === "http") {
-    const settings = await prisma.businessSetting.findUnique({ where: { id: "default" } });
-    if (!env.ENABLE_LIVE_SUPPLIER_PURCHASES || !settings?.liveSupplierPurchasesEnabled) {
+    const hasDevSimPayment = preCheck.payments.some((p) =>
+      p.telegramPaymentChargeId.startsWith("DEV-SIM-")
+    );
+    const firstItem = preCheck.items[0];
+    const normalizedUsername = preCheck.user.username
+      ? `@${preCheck.user.username.replace(/^@/, "")}`
+      : "";
+    const validBuyerInfo = /^@[A-Za-z0-9_]{1,32}$/.test(normalizedUsername);
+
+    const liveAllowed =
+      !hasDevSimPayment &&
+      env.ENABLE_LIVE_SUPPLIER_PURCHASES &&
+      env.SUPPLIER_API_DOCS_VERIFIED &&
+      env.SUPPLIER_LIVE_CONTRACT_CONFIRMED &&
+      env.SUPPLIER_CURRENCY === "USD" &&
+      Boolean(settings?.liveSupplierPurchasesEnabled) &&
+      Number(settings?.supplierFxToUsd ?? 1) === 1 &&
+      preCheck.items.length === 1 &&
+      firstItem?.quantity === 1 &&
+      validBuyerInfo &&
+      Boolean(
+        firstItem.product.resaleAuthorized &&
+          firstItem.product.isActive &&
+          !firstItem.product.supplierDeleted &&
+          firstItem.product.supplierSource === "http" &&
+          firstItem.product.deliveryMode !== "UNKNOWN"
+      );
+
+    if (!liveAllowed) {
       await prisma.order.update({
         where: { id: orderId },
         data: {
           status: "FAILED",
           requiresManualReview: true,
-          failureReason: "Live supplier purchases are disabled in safety configuration"
+          failureReason:
+            "Live supplier purchase prerequisites not met; held for operator review or refund"
         }
       });
       return {
         orderId,
         orderNumber: preCheck.orderNumber,
         status: "FAILED",
-        reason: "Live supplier purchases disabled"
+        reason: "Live supplier prerequisites not met"
       };
     }
   }
+
+  const buyerInfo = preCheck.user.username
+    ? `@${preCheck.user.username.replace(/^@/, "")}`
+    : undefined;
+  const minMarginPct = Number(settings?.minProfitMarginPct ?? 12);
 
   const deliveredBundles: Array<{
     itemId: string;
     sku: string;
     title: string;
-    supplierOrderId: string;
+    supplierOrderId: string | null;
     delivery: Record<string, unknown>;
   }> = [];
   const supplierOrderIds: string[] = [];
+  const attemptSuccessIds: Array<{ attemptId: string; supplierOrderId: string | null; acceptedCostUsd: number }> = [];
+  const mockStockUpdates: Array<{ productId: string; maxQty: number; decrement: number }> = [];
   let realizedSupplierCostUsd = 0;
 
   for (let idx = 0; idx < preCheck.items.length; idx++) {
@@ -140,29 +177,33 @@ export async function processOrderFulfillment(
       }
     });
 
+    // Allowable unit cost given retail XTR payout and configured minimum margin floor (no arbitrary +15%)
+    const unitGrossUsd = roundMoney(item.unitPriceXtr * Number(preCheck.xtrUsdPayoutRate), 4);
+    const maxCostForFloor = roundMoney(unitGrossUsd * (1 - minMarginPct / 100), 4);
+    const expectedMaxUnitCostUsd = Math.max(Number(item.unitSupplierCostUsd), maxCostForFloor);
+
     const supplierRes = await adapter.createOrder({
       idempotencyKey: itemIdemKey,
       internalOrderId: preCheck.id,
       supplierProductId: item.product.supplierProductId,
       quantity: item.quantity,
-      expectedMaxUnitCostUsd: Number(item.unitSupplierCostUsd) * 1.15
+      expectedMaxUnitCostUsd,
+      buyerInfo
     });
 
     if (supplierRes.outcome === "FULFILLED") {
-      await prisma.supplierOrderAttempt.update({
-        where: { id: attempt.id },
-        data: {
-          status: "SUCCEEDED",
-          supplierOrderId: supplierRes.supplierOrderId,
-          responseRedacted: redactSecrets({
-            supplierOrderId: supplierRes.supplierOrderId,
-            deliverySummary: supplierRes.deliverySummary
-          }) as Prisma.InputJsonValue
-        }
+      const itemCostUsd = roundMoney(supplierRes.unitCostDecimal * item.quantity, 4);
+      realizedSupplierCostUsd += itemCostUsd;
+      if (supplierRes.supplierOrderId) {
+        supplierOrderIds.push(supplierRes.supplierOrderId);
+      }
+
+      attemptSuccessIds.push({
+        attemptId: attempt.id,
+        supplierOrderId: supplierRes.supplierOrderId,
+        acceptedCostUsd: itemCostUsd
       });
 
-      supplierOrderIds.push(supplierRes.supplierOrderId);
-      realizedSupplierCostUsd += roundMoney(supplierRes.unitCostDecimal * item.quantity, 4);
       deliveredBundles.push({
         itemId: item.id,
         sku: item.skuSnapshot,
@@ -171,66 +212,97 @@ export async function processOrderFulfillment(
         delivery: supplierRes.deliveryPayload
       });
 
-      await prisma.product.update({
-        where: { id: item.productId },
-        data: {
-          supplierStock: {
-            decrement: Math.min(item.product.supplierStock, item.quantity)
-          }
-        }
-      });
+      if (adapter.mode === "mock" && !item.product.supplierStockUnlimited) {
+        mockStockUpdates.push({
+          productId: item.productId,
+          maxQty: item.product.supplierStock,
+          decrement: Math.min(item.product.supplierStock, item.quantity)
+        });
+      }
     } else if (supplierRes.outcome === "PROCESSING") {
-      await prisma.supplierOrderAttempt.update({
-        where: { id: attempt.id },
-        data: {
-          status: "IN_FLIGHT",
-          supplierOrderId: supplierRes.supplierOrderId
-        }
+      const acceptedCost =
+        supplierRes.unitCostDecimal === undefined
+          ? undefined
+          : roundMoney(supplierRes.unitCostDecimal * item.quantity, 4);
+
+      await prisma.$transaction(async (tx) => {
+        await tx.supplierOrderAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: "IN_FLIGHT",
+            supplierOrderId: supplierRes.supplierOrderId,
+            ...(acceptedCost !== undefined ? { acceptedCostUsd: acceptedCost } : {})
+          }
+        });
+        await tx.order.update({
+          where: { id: preCheck.id },
+          data: {
+            status: "SUPPLIER_PROCESSING",
+            supplierOrderId: supplierRes.supplierOrderId
+          }
+        });
+        await recordAuditLog(tx, {
+          actorType: "SYSTEM",
+          actorId: "fulfillment-worker",
+          action: "ORDER_SUPPLIER_PENDING_MANUAL",
+          targetType: "Order",
+          targetId: preCheck.id,
+          details: {
+            orderNumber: preCheck.orderNumber,
+            supplierOrderId: supplierRes.supplierOrderId
+          }
+        });
       });
-      await prisma.order.update({
-        where: { id: preCheck.id },
-        data: {
-          status: "SUPPLIER_PROCESSING",
-          supplierOrderId: supplierRes.supplierOrderId
-        }
-      });
+
+      if (options.onAdminAlert) {
+        await options.onAdminAlert({
+          severity: "INFO",
+          title: `Manual Fulfillment Pending: ${preCheck.orderNumber}`,
+          message: `Supplier accepted order ${supplierRes.supplierOrderId} as pending_manual. Polling reconciliation active.`,
+          orderId: preCheck.id,
+          orderNumber: preCheck.orderNumber
+        });
+      }
+
       return {
         orderId: preCheck.id,
         orderNumber: preCheck.orderNumber,
         status: "SUPPLIER_PROCESSING"
       };
     } else if (supplierRes.outcome === "UNCERTAIN") {
-      await prisma.supplierOrderAttempt.update({
-        where: { id: attempt.id },
-        data: {
-          status: "UNCERTAIN",
-          supplierOrderId: supplierRes.supplierOrderId ?? null,
-          httpStatus: supplierRes.httpStatus ?? null,
-          errorCode: supplierRes.errorCode,
-          errorMessage: supplierRes.errorMessage
-        }
-      });
+      await prisma.$transaction(async (tx) => {
+        await tx.supplierOrderAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: "UNCERTAIN",
+            supplierOrderId: supplierRes.supplierOrderId ?? null,
+            httpStatus: supplierRes.httpStatus ?? null,
+            errorCode: supplierRes.errorCode,
+            errorMessage: supplierRes.errorMessage
+          }
+        });
 
-      await prisma.order.update({
-        where: { id: preCheck.id },
-        data: {
-          status: "UNCERTAIN",
-          supplierOrderId: supplierRes.supplierOrderId ?? preCheck.supplierOrderId,
-          requiresManualReview: true,
-          failureReason: `${supplierRes.errorCode}: ${supplierRes.errorMessage}`
-        }
-      });
+        await tx.order.update({
+          where: { id: preCheck.id },
+          data: {
+            status: "UNCERTAIN",
+            supplierOrderId: supplierRes.supplierOrderId ?? preCheck.supplierOrderId,
+            requiresManualReview: true,
+            failureReason: `${supplierRes.errorCode}: ${supplierRes.errorMessage}`
+          }
+        });
 
-      await recordAuditLog(prisma, {
-        actorType: "SYSTEM",
-        actorId: "fulfillment-worker",
-        action: "ORDER_MARKED_UNCERTAIN",
-        targetType: "Order",
-        targetId: preCheck.id,
-        details: {
-          orderNumber: preCheck.orderNumber,
-          errorCode: supplierRes.errorCode
-        }
+        await recordAuditLog(tx, {
+          actorType: "SYSTEM",
+          actorId: "fulfillment-worker",
+          action: "ORDER_MARKED_UNCERTAIN",
+          targetType: "Order",
+          targetId: preCheck.id,
+          details: {
+            orderNumber: preCheck.orderNumber,
+            errorCode: supplierRes.errorCode
+          }
+        });
       });
 
       if (options.onAdminAlert) {
@@ -250,43 +322,44 @@ export async function processOrderFulfillment(
         reason: supplierRes.errorMessage
       };
     } else {
-      // DEFINITIVE_FAILURE
-      await prisma.supplierOrderAttempt.update({
-        where: { id: attempt.id },
-        data: {
-          status: "DEFINITIVE_FAILURE",
-          httpStatus: supplierRes.httpStatus ?? null,
-          errorCode: supplierRes.errorCode,
-          errorMessage: supplierRes.errorMessage
-        }
-      });
+      await prisma.$transaction(async (tx) => {
+        await tx.supplierOrderAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: "DEFINITIVE_FAILURE",
+            httpStatus: supplierRes.httpStatus ?? null,
+            errorCode: supplierRes.errorCode,
+            errorMessage: supplierRes.errorMessage
+          }
+        });
 
-      await prisma.order.update({
-        where: { id: preCheck.id },
-        data: {
-          status: "FAILED",
-          requiresManualReview: true,
-          failureReason: `${supplierRes.errorCode}: ${supplierRes.errorMessage}`
-        }
-      });
+        await tx.order.update({
+          where: { id: preCheck.id },
+          data: {
+            status: "FAILED",
+            requiresManualReview: true,
+            failureReason: `${supplierRes.errorCode}: ${supplierRes.errorMessage}`
+          }
+        });
 
-      await recordAuditLog(prisma, {
-        actorType: "SYSTEM",
-        actorId: "fulfillment-worker",
-        action: "ORDER_FULFILLMENT_FAILED",
-        targetType: "Order",
-        targetId: preCheck.id,
-        details: {
-          orderNumber: preCheck.orderNumber,
-          errorCode: supplierRes.errorCode
-        }
+        await recordAuditLog(tx, {
+          actorType: "SYSTEM",
+          actorId: "fulfillment-worker",
+          action: "ORDER_FULFILLMENT_FAILED",
+          targetType: "Order",
+          targetId: preCheck.id,
+          details: {
+            orderNumber: preCheck.orderNumber,
+            errorCode: supplierRes.errorCode
+          }
+        });
       });
 
       if (options.onAdminAlert) {
         await options.onAdminAlert({
           severity: "WARNING",
           title: `Failed Order: ${preCheck.orderNumber}`,
-          message: `Supplier rejected order (${supplierRes.errorCode}: ${supplierRes.errorMessage}).`,
+          message: `Supplier rejected order (${supplierRes.errorCode}).`,
           orderId: preCheck.id,
           orderNumber: preCheck.orderNumber
         });
@@ -301,6 +374,7 @@ export async function processOrderFulfillment(
     }
   }
 
+  // Encrypt immediately upon receipt and commit attempt success + delivery + status + notification atomically
   const encrypted = encryptDeliveryData({ items: deliveredBundles }, encryptionKey);
   const deliverySummary = deliveredBundles
     .map((b) => `${b.title} (${b.sku})`)
@@ -310,6 +384,30 @@ export async function processOrderFulfillment(
   const now = new Date();
 
   await prisma.$transaction(async (tx) => {
+    for (const s of attemptSuccessIds) {
+      await tx.supplierOrderAttempt.update({
+        where: { id: s.attemptId },
+        data: {
+          status: "SUCCEEDED",
+          supplierOrderId: s.supplierOrderId,
+          acceptedCostUsd: s.acceptedCostUsd,
+          responseRedacted: redactSecrets({
+            supplierOrderId: s.supplierOrderId,
+            deliverySummary
+          }) as Prisma.InputJsonValue
+        }
+      });
+    }
+
+    for (const stk of mockStockUpdates) {
+      if (stk.decrement > 0) {
+        await tx.product.updateMany({
+          where: { id: stk.productId, supplierStock: { gte: stk.decrement } },
+          data: { supplierStock: { decrement: stk.decrement } }
+        });
+      }
+    }
+
     await tx.orderDelivery.create({
       data: {
         orderId: preCheck.id,
@@ -326,7 +424,7 @@ export async function processOrderFulfillment(
       where: { id: preCheck.id },
       data: {
         status: "FULFILLED",
-        supplierOrderId: supplierOrderIds.join(","),
+        supplierOrderId: supplierOrderIds.length ? supplierOrderIds.join(",") : null,
         fulfilledAt: now,
         requiresManualReview: false,
         realizedRevenueUsd,
@@ -334,6 +432,12 @@ export async function processOrderFulfillment(
         realizedRefundUsd: 0,
         realizedProfitUsd
       }
+    });
+
+    await tx.deliveryNotification.upsert({
+      where: { orderId: preCheck.id },
+      update: {},
+      create: { orderId: preCheck.id, telegramId: preCheck.user.telegramId }
     });
 
     await recordAuditLog(tx, {
@@ -383,6 +487,7 @@ export async function reconcileOrderWithSupplier(
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
+      user: { select: { telegramId: true } },
       items: true,
       supplierAttempts: { orderBy: { attemptNumber: "desc" } },
       delivery: true
@@ -405,11 +510,25 @@ export async function reconcileOrderWithSupplier(
 
   const env = getEnv();
   const encryptionKey = options.encryptionKey ?? env.DELIVERY_ENCRYPTION_KEY;
-  const attempt = order.supplierAttempts[0];
+  const attempt =
+    order.supplierAttempts.find((a) => a.status === "IN_FLIGHT" || a.status === "UNCERTAIN") ??
+    order.supplierAttempts[0];
+  const supplierRef = attempt?.supplierOrderId ?? order.supplierOrderId ?? undefined;
   const lookupIdem = attempt?.idempotencyKey ?? `${order.idempotencyKey}:${order.items[0]?.id ?? ""}`;
 
+  if (adapter.mode === "http" && !supplierRef) {
+    return {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      previousStatus: order.status,
+      newStatus: order.status,
+      reconciled: false,
+      message: "No supplier reference recorded; operator manual portal review required"
+    };
+  }
+
   const statusRes = await adapter.getOrderStatus({
-    supplierOrderId: attempt?.supplierOrderId ?? order.supplierOrderId ?? undefined,
+    supplierOrderId: supplierRef,
     idempotencyKey: lookupIdem
   });
 
@@ -421,21 +540,45 @@ export async function reconcileOrderWithSupplier(
           itemId: firstItem?.id ?? "reconciled",
           sku: firstItem?.skuSnapshot ?? "SKU",
           title: firstItem?.productTitleSnapshot ?? order.orderNumber,
-          supplierOrderId: statusRes.supplierOrderId ?? "RECONCILED",
+          supplierOrderId: statusRes.supplierOrderId ?? supplierRef ?? null,
           delivery: statusRes.deliveryPayload
         }
       ]
     };
     const encrypted = encryptDeliveryData(bundle, encryptionKey);
     const realizedRevenueUsd = Number(order.estimatedGrossUsd);
+    const fallbackCost =
+      attempt?.acceptedCostUsd !== null && attempt?.acceptedCostUsd !== undefined
+        ? Number(attempt.acceptedCostUsd)
+        : Number(firstItem?.unitSupplierCostUsd ?? 0) * (firstItem?.quantity ?? 1);
     const realizedSupplierCostUsd = roundMoney(
-      (statusRes.unitCostDecimal ?? Number(firstItem?.unitSupplierCostUsd ?? 0)) *
-        (firstItem?.quantity ?? 1),
+      statusRes.unitCostDecimal !== undefined
+        ? statusRes.unitCostDecimal * (firstItem?.quantity ?? 1)
+        : fallbackCost,
       4
     );
     const realizedProfitUsd = roundMoney(realizedRevenueUsd - realizedSupplierCostUsd, 4);
 
-    await prisma.$transaction(async (tx) => {
+    const committed = await prisma.$transaction(async (tx) => {
+      const cas = await tx.order.updateMany({
+        where: { id: order.id, status: { in: ["UNCERTAIN", "SUPPLIER_PROCESSING"] } },
+        data: {
+          status: "FULFILLED",
+          supplierOrderId: statusRes.supplierOrderId ?? order.supplierOrderId,
+          fulfilledAt: new Date(),
+          requiresManualReview: false,
+          failureReason: null,
+          realizedRevenueUsd,
+          realizedSupplierCostUsd,
+          realizedRefundUsd: 0,
+          realizedProfitUsd
+        }
+      });
+
+      if (cas.count === 0) {
+        return false;
+      }
+
       if (!order.delivery) {
         await tx.orderDelivery.create({
           data: {
@@ -454,24 +597,16 @@ export async function reconcileOrderWithSupplier(
           where: { id: attempt.id },
           data: {
             status: "RECONCILED_SUCCEEDED",
-            supplierOrderId: statusRes.supplierOrderId ?? attempt.supplierOrderId
+            supplierOrderId: statusRes.supplierOrderId ?? attempt.supplierOrderId,
+            acceptedCostUsd: realizedSupplierCostUsd
           }
         });
       }
 
-      await tx.order.update({
-        where: { id: order.id },
-        data: {
-          status: "FULFILLED",
-          supplierOrderId: statusRes.supplierOrderId ?? order.supplierOrderId,
-          fulfilledAt: new Date(),
-          requiresManualReview: false,
-          failureReason: null,
-          realizedRevenueUsd,
-          realizedSupplierCostUsd,
-          realizedRefundUsd: 0,
-          realizedProfitUsd
-        }
+      await tx.deliveryNotification.upsert({
+        where: { orderId: order.id },
+        update: {},
+        create: { orderId: order.id, telegramId: order.user.telegramId }
       });
 
       await recordAuditLog(tx, {
@@ -480,9 +615,25 @@ export async function reconcileOrderWithSupplier(
         action: "ORDER_RECONCILED_FULFILLED",
         targetType: "Order",
         targetId: order.id,
-        details: { orderNumber: order.orderNumber, supplierOrderId: statusRes.supplierOrderId }
+        details: {
+          orderNumber: order.orderNumber,
+          supplierOrderId: statusRes.supplierOrderId ?? null
+        }
       });
+
+      return true;
     });
+
+    if (!committed) {
+      return {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        previousStatus: order.status,
+        newStatus: order.status,
+        reconciled: false,
+        message: "Order already reconciled concurrently"
+      };
+    }
 
     return {
       orderId: order.id,
@@ -539,7 +690,9 @@ export async function reconcileOrderWithSupplier(
     previousStatus: order.status,
     newStatus: order.status,
     reconciled: false,
-    message: `Supplier status is ${statusRes.status}; remaining in ${order.status} for manual review`
+    message:
+      statusRes.reason ??
+      `Supplier status is ${statusRes.status}; remaining in ${order.status} for review`
   };
 }
 

@@ -25,6 +25,10 @@ export async function GET(req: NextRequest) {
     isLivePaymentsEnabled(prisma)
   ]);
 
+  const termsAcceptedCurrent =
+    Boolean(auth.user.acceptedTermsAt) &&
+    (!settings?.termsVersion || auth.user.acceptedTermsVersion === settings.termsVersion);
+
   return NextResponse.json({
     ok: true,
     user: {
@@ -33,17 +37,22 @@ export async function GET(req: NextRequest) {
       username: auth.user.username,
       firstName: auth.user.firstName,
       lastName: auth.user.lastName,
-      acceptedTermsAt: auth.user.acceptedTermsAt
+      acceptedTermsAt: termsAcceptedCurrent ? auth.user.acceptedTermsAt : null,
+      acceptedTermsVersion: auth.user.acceptedTermsVersion
     },
     brand: {
       name: settings?.brandName ?? env.APP_BRAND_NAME,
       supportHandle: settings?.supportHandle ?? env.APP_SUPPORT_HANDLE,
-      termsVersion: settings?.termsVersion ?? "2026-12-01",
+      termsVersion: settings?.termsVersion ?? "2026-12-02",
       termsText: settings?.termsText ?? ""
     },
     flags: {
       livePaymentsEnabled,
-      canDevSimulatePayment: env.NODE_ENV !== "production" && !livePaymentsEnabled,
+      canDevSimulatePayment:
+        env.NODE_ENV !== "production" &&
+        !livePaymentsEnabled &&
+        env.SUPPLIER_ADAPTER_MODE === "mock",
+      isLiveSupplierMode: env.SUPPLIER_ADAPTER_MODE === "http",
       supplierMode: env.SUPPLIER_ADAPTER_MODE
     },
     categories,

@@ -7,5 +7,9 @@ export async function POST(req: NextRequest) {
   const auth = await requireMiniAppUser(req);
   if (auth.error) return auth.error;
   const user = await acceptUserTerms(getPrisma(), auth.user.id);
-  return NextResponse.json({ ok: true, acceptedTermsAt: user.acceptedTermsAt });
+  return NextResponse.json({
+    ok: true,
+    acceptedTermsAt: user.acceptedTermsAt,
+    acceptedTermsVersion: user.acceptedTermsVersion
+  });
 }

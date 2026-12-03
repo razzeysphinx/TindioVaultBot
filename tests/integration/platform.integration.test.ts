@@ -4,15 +4,20 @@ import {
   ForbiddenError,
   MockStockLaraAdapter,
   PaymentNotVerifiedError,
+  SupplierCatalogUnchangedError,
+  type SupplierAdapter,
   adminSetProductAuthorization,
   createCheckoutOrder,
   getDashboardAnalytics,
   getDecryptedDeliveryForCustomer,
+  hasStock,
+  isLivePaymentsEnabled,
   listPublicProducts,
   processOrderFulfillment,
   processRefundRequest,
   reconcileOrderWithSupplier,
   requestOrderRefund,
+  resetEnvCache,
   syncCatalogFromSupplier,
   upsertTelegramUser,
   validatePreCheckout,
@@ -45,6 +50,11 @@ describe("TindioVault PostgreSQL integration flows", () => {
   beforeEach(async () => {
     await prisma.$executeRawUnsafe(`
       TRUNCATE TABLE
+        "WorkerHeartbeat",
+        "DuplicatePaymentReview",
+        "DeliveryNotification",
+        "FulfillmentOutbox",
+        "SupplierSyncCursor",
         "TicketMessage",
         "SupportTicket",
         "SupplierOrderAttempt",
@@ -228,7 +238,7 @@ describe("TindioVault PostgreSQL integration flows", () => {
         items: [{ productId: oosProduct.id, quantity: 1 }],
         source: "MINIAPP"
       })
-    ).rejects.toThrow(/Insufficient stock/);
+    ).rejects.toThrow(/Insufficient available stock/);
 
     // Product goes out of stock between checkout and supplier call
     const order = await createCheckoutOrder(prisma, {
@@ -363,5 +373,498 @@ describe("TindioVault PostgreSQL integration flows", () => {
     expect(analytics.summary.refundedCount).toBe(1);
     expect(analytics.summary.refundImpactUsd).toBeGreaterThan(0);
     expect(analytics.summary.hostingAllocationUsd).toBe(25);
+  });
+
+  it("enforces fail-closed live checkout gates, checkout idempotency scoping, and duplicate charge review", async () => {
+    const product = await prisma.product.findUniqueOrThrow({
+      where: { sku: "TV-DEV-JETBRAINS-1M" }
+    });
+    const alice = await upsertTelegramUser(prisma, {
+      telegramId: "61001",
+      username: "alice_live"
+    });
+    const bob = await upsertTelegramUser(prisma, {
+      telegramId: "61002",
+      username: "bob_live"
+    });
+
+    // 1. Checkout idempotency scoped to customer + items
+    const first = await createCheckoutOrder(prisma, {
+      userId: alice.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      source: "MINIAPP",
+      idempotencyKey: "shared-idem-key"
+    });
+    const second = await createCheckoutOrder(prisma, {
+      userId: alice.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      source: "MINIAPP",
+      idempotencyKey: "shared-idem-key"
+    });
+    expect(second.id).toBe(first.id);
+
+    // Different customer with the same key receives their own order
+    const bobOrder = await createCheckoutOrder(prisma, {
+      userId: bob.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      source: "MINIAPP",
+      idempotencyKey: "shared-idem-key"
+    });
+    expect(bobOrder.id).not.toBe(first.id);
+
+    // Different payload on same customer key rejects
+    const otherProduct = await prisma.product.findUniqueOrThrow({
+      where: { sku: "TV-SEC-PROTON-3M" }
+    });
+    await expect(
+      createCheckoutOrder(prisma, {
+        userId: alice.id,
+        items: [{ productId: otherProduct.id, quantity: 1 }],
+        source: "MINIAPP",
+        idempotencyKey: "shared-idem-key"
+      })
+    ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+
+    // 2. Payment creates FulfillmentOutbox atomically, and distinct duplicate chargeId creates review
+    let dispatchCount = 0;
+    const pay1 = await verifyAndRecordSuccessfulPayment(prisma, {
+      telegramId: "61001",
+      invoicePayload: first.invoicePayload,
+      totalAmountXtr: first.totalXtr,
+      currency: "XTR",
+      telegramPaymentChargeId: "tg_first_charge_61001",
+      dispatchFulfillment: async () => {
+        dispatchCount += 1;
+      }
+    });
+    expect(pay1.enqueueOutbox).toBe(true);
+    expect(dispatchCount).toBe(1);
+    const outbox = await prisma.fulfillmentOutbox.findUnique({ where: { orderId: first.id } });
+    expect(outbox).not.toBeNull();
+
+    const payDistinctDup = await verifyAndRecordSuccessfulPayment(prisma, {
+      telegramId: "61001",
+      invoicePayload: first.invoicePayload,
+      totalAmountXtr: first.totalXtr,
+      currency: "XTR",
+      telegramPaymentChargeId: "tg_second_charge_61001",
+      dispatchFulfillment: async () => {
+        dispatchCount += 1;
+      }
+    });
+    expect(payDistinctDup.duplicateChargeFlagged).toBe(true);
+    expect(dispatchCount).toBe(1);
+    const review = await prisma.duplicatePaymentReview.findUnique({
+      where: { telegramChargeId: "tg_second_charge_61001" }
+    });
+    expect(review?.orderId).toBe(first.id);
+
+    // 3. isLivePaymentsEnabled stays fail-closed unless every DB + worker + env invariant passes
+    expect(await isLivePaymentsEnabled(prisma)).toBe(false);
+
+    const prevEnv = { ...process.env };
+    try {
+      process.env.ENABLE_LIVE_PAYMENTS = "true";
+      process.env.ENABLE_LIVE_SUPPLIER_PURCHASES = "true";
+      process.env.SUPPLIER_API_DOCS_VERIFIED = "true";
+      process.env.SUPPLIER_LIVE_CONTRACT_CONFIRMED = "true";
+      process.env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED = "true";
+      process.env.SUPPLIER_CURRENCY = "USD";
+      process.env.SUPPLIER_BALANCE_JSON_PATH = "balance";
+      process.env.SUPPLIER_ADAPTER_MODE = "http";
+      process.env.QUEUE_MODE = "bullmq";
+      process.env.SUPPLIER_CONNECTION_CODE = `conn_${Buffer.from(
+        JSON.stringify({ k: "sk_test_1234567890", u: "https://larastock.store/api/test" })
+      ).toString("base64")}`;
+      resetEnvCache();
+
+      // Still false without DB toggles, fresh http sync, positive balance, and worker heartbeat
+      expect(await isLivePaymentsEnabled(prisma)).toBe(false);
+
+      await prisma.businessSetting.update({
+        where: { id: "default" },
+        data: {
+          livePaymentsEnabled: true,
+          liveSupplierPurchasesEnabled: true,
+          supplierFxToUsd: 1
+        }
+      });
+      await prisma.supplierSyncLog.create({
+        data: {
+          adapterMode: "http",
+          status: "SUCCEEDED",
+          finishedAt: new Date(),
+          supplierBalanceUsd: 55
+        }
+      });
+      // Missing worker heartbeat still keeps it false
+      expect(await isLivePaymentsEnabled(prisma)).toBe(false);
+
+      await prisma.workerHeartbeat.upsert({
+        where: { id: "worker-primary" },
+        update: { service: "worker", lastSeenAt: new Date() },
+        create: { id: "worker-primary", service: "worker", lastSeenAt: new Date() }
+      });
+      expect(await isLivePaymentsEnabled(prisma)).toBe(true);
+    } finally {
+      process.env = prevEnv;
+      resetEnvCache();
+    }
+  });
+
+  it("handles manual pending fulfillment, instant null supplierOrderId, unlimited stock, and supplierDeleted hiding", async () => {
+    const user = await upsertTelegramUser(prisma, {
+      telegramId: "62001",
+      username: "manual_buyer"
+    });
+
+    // Sync an unlimited manual item and an unlimited instant item via fake adapter
+    const fakeProducts = [
+      {
+        supplierProductId: "SL-MANUAL-1",
+        skuHint: "SL-MANUAL-1",
+        title: "Manual Live Activation",
+        categorySlug: "stock-lara",
+        categoryName: "Digital Products",
+        shortDescription: "Handled manually",
+        description: "Handled manually",
+        supplierCostDecimal: 5,
+        supplierCurrency: "USD",
+        stock: 0,
+        stockUnlimited: true,
+        deliveryMode: "MANUAL" as const
+      },
+      {
+        supplierProductId: "SL-INSTANT-1",
+        skuHint: "SL-INSTANT-1",
+        title: "Instant Unlimited Pass",
+        categorySlug: "stock-lara",
+        categoryName: "Digital Products",
+        shortDescription: "Instant code",
+        description: "Instant code",
+        supplierCostDecimal: 3,
+        supplierCurrency: "USD",
+        stock: 0,
+        stockUnlimited: true,
+        deliveryMode: "INSTANT" as const
+      }
+    ];
+
+    let reconcileStatus: "PROCESSING" | "FULFILLED" = "PROCESSING";
+    const fakeAdapter: SupplierAdapter = {
+      mode: "mock",
+      supportsIdempotentCreate: () => false,
+      authenticate: async () => ({ ok: true, message: "ok" }),
+      listProducts: async () => fakeProducts,
+      getProductStock: async (id) => ({
+        supplierProductId: id,
+        stock: 0,
+        stockUnlimited: true,
+        available: true
+      }),
+      getBalance: async () => ({
+        availableBalanceUsd: 100,
+        currency: "USD",
+        updatedAt: new Date()
+      }),
+      createOrder: async (input) => {
+        if (input.supplierProductId === "SL-MANUAL-1") {
+          return { outcome: "PROCESSING", supplierOrderId: "sl_manual_ref_1", unitCostDecimal: 5 };
+        }
+        return {
+          outcome: "FULFILLED",
+          supplierOrderId: null,
+          deliveryPayload: { codes: ["INSTANT-UNLIMITED-KEY-1"] },
+          deliverySummary: "Digital redemption code delivered",
+          unitCostDecimal: 3
+        };
+      },
+      getOrderStatus: async ({ supplierOrderId }) =>
+        reconcileStatus === "FULFILLED"
+          ? {
+              found: true,
+              status: "FULFILLED",
+              supplierOrderId,
+              deliveryPayload: { codes: ["MANUAL-RECONCILED-KEY-1"] },
+              deliverySummary: "Digital redemption code delivered",
+              unitCostDecimal: 5
+            }
+          : { found: true, status: "PROCESSING", supplierOrderId },
+      verifyWebhookSignature: () => false,
+      getHealth: () => ({
+        mode: "mock",
+        configured: true,
+        docsVerified: false,
+        livePurchasesEnabled: false,
+        circuitState: "CLOSED",
+        consecutiveFailures: 0
+      })
+    };
+
+    await syncCatalogFromSupplier(prisma, fakeAdapter, { actorType: "SYSTEM", actorId: "test" });
+    const manualProd = await prisma.product.findUniqueOrThrow({
+      where: { supplierProductId: "SL-MANUAL-1" }
+    });
+    const instantProd = await prisma.product.findUniqueOrThrow({
+      where: { supplierProductId: "SL-INSTANT-1" }
+    });
+    expect(hasStock(manualProd)).toBe(true);
+    await prisma.product.updateMany({
+      where: { id: { in: [manualProd.id, instantProd.id] } },
+      data: { resaleAuthorized: true, isActive: true }
+    });
+
+    // 1. Instant purchase without supplierOrderId completes cleanly & keeps unlimited stock at 0
+    const instantOrder = await createCheckoutOrder(prisma, {
+      userId: user.id,
+      items: [{ productId: instantProd.id, quantity: 1 }],
+      source: "MINIAPP"
+    });
+    await verifyAndRecordSuccessfulPayment(prisma, {
+      telegramId: "62001",
+      invoicePayload: instantOrder.invoicePayload,
+      totalAmountXtr: instantOrder.totalXtr,
+      currency: "XTR",
+      telegramPaymentChargeId: "tg_inst_62001",
+      dispatchFulfillment: async (id) => {
+        await processOrderFulfillment(prisma, fakeAdapter, id);
+      }
+    });
+    const doneInstant = await prisma.order.findUniqueOrThrow({ where: { id: instantOrder.id } });
+    expect(doneInstant.status).toBe("FULFILLED");
+    expect(doneInstant.supplierOrderId).toBeNull();
+    const refreshedInstantProd = await prisma.product.findUniqueOrThrow({
+      where: { id: instantProd.id }
+    });
+    expect(refreshedInstantProd.supplierStock).toBe(0);
+
+    // 2. Manual pending -> SUPPLIER_PROCESSING -> reconcile -> FULFILLED + DeliveryNotification
+    const manualOrder = await createCheckoutOrder(prisma, {
+      userId: user.id,
+      items: [{ productId: manualProd.id, quantity: 1 }],
+      source: "MINIAPP"
+    });
+    await verifyAndRecordSuccessfulPayment(prisma, {
+      telegramId: "62001",
+      invoicePayload: manualOrder.invoicePayload,
+      totalAmountXtr: manualOrder.totalXtr,
+      currency: "XTR",
+      telegramPaymentChargeId: "tg_manual_62001",
+      dispatchFulfillment: async (id) => {
+        await processOrderFulfillment(prisma, fakeAdapter, id);
+      }
+    });
+    const pendingOrder = await prisma.order.findUniqueOrThrow({ where: { id: manualOrder.id } });
+    expect(pendingOrder.status).toBe("SUPPLIER_PROCESSING");
+    expect(pendingOrder.supplierOrderId).toBe("sl_manual_ref_1");
+
+    reconcileStatus = "FULFILLED";
+    const reconciled = await reconcileOrderWithSupplier(prisma, fakeAdapter, manualOrder.id);
+    expect(reconciled.newStatus).toBe("FULFILLED");
+    const notif = await prisma.deliveryNotification.findUnique({ where: { orderId: manualOrder.id } });
+    expect(notif).not.toBeNull();
+
+    // 3. Supplier deletion in confirmed complete http snapshot marks omitted item supplierDeleted and hides it
+    const httpProducts = [...fakeProducts];
+    const httpAdapter: SupplierAdapter = {
+      ...fakeAdapter,
+      mode: "http",
+      listProducts: async () => httpProducts
+    };
+    const prevEnv = { ...process.env };
+    try {
+      process.env.SUPPLIER_API_DOCS_VERIFIED = "true";
+      process.env.SUPPLIER_LIVE_CONTRACT_CONFIRMED = "true";
+      process.env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED = "false";
+      process.env.SUPPLIER_CURRENCY = "USD";
+      process.env.SUPPLIER_BALANCE_JSON_PATH = "balance";
+      process.env.SUPPLIER_ADAPTER_MODE = "http";
+      process.env.SUPPLIER_CONNECTION_CODE = `conn_${Buffer.from(
+        JSON.stringify({ k: "sk_test_1234567890", u: "https://larastock.store/api/test" })
+      ).toString("base64")}`;
+      resetEnvCache();
+
+      await prisma.product.updateMany({
+        where: { id: { in: [manualProd.id, instantProd.id] } },
+        data: { supplierSource: "http" }
+      });
+
+      // Partial catalog sync (SUPPLIER_CATALOG_COMPLETE_CONFIRMED=false) MUST NOT delete omitted items
+      httpProducts.pop(); // removes SL-INSTANT-1
+      await syncCatalogFromSupplier(prisma, httpAdapter, { actorType: "SYSTEM", actorId: "test" });
+      const stillPresent = await prisma.product.findUniqueOrThrow({ where: { id: instantProd.id } });
+      expect(stillPresent.supplierDeleted).toBe(false);
+
+      // Complete snapshot (SUPPLIER_CATALOG_COMPLETE_CONFIRMED=true) hides omitted items safely
+      process.env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED = "true";
+      resetEnvCache();
+      await syncCatalogFromSupplier(prisma, httpAdapter, { actorType: "SYSTEM", actorId: "test" });
+      const deletedProd = await prisma.product.findUniqueOrThrow({ where: { id: instantProd.id } });
+      expect(deletedProd.supplierDeleted).toBe(true);
+      expect(deletedProd.isActive).toBe(false);
+      const publicList = await listPublicProducts(prisma);
+      expect(publicList.items.some((p) => p.id === instantProd.id)).toBe(false);
+
+      // Email-seat SKU mapped with deliveryMode=UNKNOWN stays hidden and blocked from checkout
+      httpProducts.push({
+        supplierProductId: "cgpt_week_demo",
+        skuHint: "SL-CGPT-DEMO",
+        title: "ChatGPT Business Weekly",
+        categorySlug: "stock-lara",
+        categoryName: "Digital Products",
+        shortDescription: "Email invite seat",
+        description: "Email invite seat",
+        supplierCostDecimal: 15,
+        supplierCurrency: "USD",
+        stock: 5,
+        stockUnlimited: false,
+        deliveryMode: "UNKNOWN",
+        authorizationNoteHint: "ChatGPT Business email-seat SKU unsupported"
+      });
+      await syncCatalogFromSupplier(prisma, httpAdapter, { actorType: "SYSTEM", actorId: "test" });
+      const cgptProd = await prisma.product.findUniqueOrThrow({
+        where: { supplierProductId: "cgpt_week_demo" }
+      });
+      expect(cgptProd.deliveryMode).toBe("UNKNOWN");
+      expect(cgptProd.resaleAuthorized).toBe(false);
+      expect(cgptProd.isActive).toBe(false);
+      await prisma.product.update({
+        where: { id: cgptProd.id },
+        data: { resaleAuthorized: true, isActive: true }
+      });
+      await expect(
+        createCheckoutOrder(prisma, {
+          userId: user.id,
+          items: [{ productId: cgptProd.id, quantity: 1 }],
+          source: "MINIAPP"
+        })
+      ).rejects.toThrow(CheckoutValidationError);
+
+      // 304 Not Modified without cache succeeds without deleting existing http catalog
+      const notModifiedAdapter: SupplierAdapter = {
+        ...httpAdapter,
+        listProducts: async () => {
+          throw new SupplierCatalogUnchangedError();
+        }
+      };
+      const unchangedSync = await syncCatalogFromSupplier(prisma, notModifiedAdapter, {
+        actorType: "SYSTEM",
+        actorId: "test-304"
+      });
+      expect(unchangedSync.productsSynced).toBeGreaterThan(0);
+      expect(unchangedSync.supplierBalanceUsd).toBe(100);
+    } finally {
+      process.env = prevEnv;
+      resetEnvCache();
+    }
+  });
+
+  it("blocks refunds during active processing/uncertain orders, guards uncertain Telegram refunds, and checks multi-item override", async () => {
+    const p1 = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+    const p2 = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-SEC-PROTON-3M" } });
+    const user = await upsertTelegramUser(prisma, { telegramId: "63001" });
+
+    // Order in SUPPLIER_PROCESSING preserves status when refund requested, and admin approval is blocked
+    adapter.setFaultMode("uncertain_then_reconcile_fulfilled");
+    const uncertainOrder = await createCheckoutOrder(prisma, {
+      userId: user.id,
+      items: [{ productId: p1.id, quantity: 1 }],
+      source: "BOT"
+    });
+    await verifyAndRecordSuccessfulPayment(prisma, {
+      telegramId: "63001",
+      invoicePayload: uncertainOrder.invoicePayload,
+      totalAmountXtr: uncertainOrder.totalXtr,
+      currency: "XTR",
+      telegramPaymentChargeId: "tg_unc_ref_63001",
+      dispatchFulfillment: async (id) => {
+        await processOrderFulfillment(prisma, adapter, id);
+      }
+    });
+
+    const reqUncertain = await requestOrderRefund(prisma, {
+      orderId: uncertainOrder.id,
+      userId: user.id,
+      reason: "Order stuck uncertain"
+    });
+    const stillUncertain = await prisma.order.findUniqueOrThrow({ where: { id: uncertainOrder.id } });
+    expect(stillUncertain.status).toBe("UNCERTAIN");
+
+    await expect(
+      processRefundRequest(prisma, {
+        refundRequestId: reqUncertain.id,
+        adminId: "ops-1",
+        adminRole: "OPS_MANAGER",
+        approve: true
+      })
+    ).rejects.toThrow(/reconcile supplier order first/i);
+
+    // Multi-item historical order requires override + failed Telegram refund becomes UNCERTAIN (no retry)
+    adapter.setFaultMode("normal");
+    const multiOrder = await createCheckoutOrder(prisma, {
+      userId: user.id,
+      items: [
+        { productId: p1.id, quantity: 1 },
+        { productId: p2.id, quantity: 1 }
+      ],
+      source: "MINIAPP"
+    });
+    await verifyAndRecordSuccessfulPayment(prisma, {
+      telegramId: "63001",
+      invoicePayload: multiOrder.invoicePayload,
+      totalAmountXtr: multiOrder.totalXtr,
+      currency: "XTR",
+      telegramPaymentChargeId: "tg_multi_live_63001",
+      dispatchFulfillment: async (id) => {
+        await processOrderFulfillment(prisma, adapter, id);
+      }
+    });
+
+    const multiRefundReq = await requestOrderRefund(prisma, {
+      orderId: multiOrder.id,
+      userId: user.id,
+      reason: "Test multi item guard"
+    });
+
+    await expect(
+      processRefundRequest(prisma, {
+        refundRequestId: multiRefundReq.id,
+        adminId: "ops-1",
+        adminRole: "OPS_MANAGER",
+        approve: true,
+        livePaymentsEnabled: true,
+        telegramRefundFn: async () => undefined
+      })
+    ).rejects.toThrow(/Multi-item historical orders require/);
+
+    await expect(
+      processRefundRequest(prisma, {
+        refundRequestId: multiRefundReq.id,
+        adminId: "ops-1",
+        adminRole: "OPS_MANAGER",
+        approve: true,
+        allowPartialMultiItemOverride: true,
+        livePaymentsEnabled: true,
+        telegramRefundFn: async () => {
+          throw new Error("Telegram timeout");
+        }
+      })
+    ).rejects.toThrow(/Refund outcome uncertain/);
+
+    const uncertainRefund = await prisma.refundRequest.findUniqueOrThrow({
+      where: { id: multiRefundReq.id }
+    });
+    expect(uncertainRefund.status).toBe("UNCERTAIN");
+
+    // Re-running an UNCERTAIN refund is blocked
+    await expect(
+      processRefundRequest(prisma, {
+        refundRequestId: multiRefundReq.id,
+        adminId: "ops-1",
+        adminRole: "OPS_MANAGER",
+        approve: true,
+        allowPartialMultiItemOverride: true
+      })
+    ).rejects.toThrow(/cannot be re-run automatically/);
   });
 });

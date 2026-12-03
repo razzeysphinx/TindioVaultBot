@@ -36,10 +36,14 @@ export function escapeHtml(input: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function isPrivateChat(ctx: Context): boolean {
+  return ctx.chat?.type === "private";
+}
+
 function buildMainMenuKeyboard(): InlineKeyboard {
   const env = getEnv();
   const kb = new InlineKeyboard()
-    .text("📦 Catalog", "cat:all:1")
+    .text("📦 Products", "cat:all:1")
     .text("🗂 Categories", "categories")
     .row()
     .text("🔍 Search", "search:prompt")
@@ -54,7 +58,12 @@ function buildMainMenuKeyboard(): InlineKeyboard {
   return kb;
 }
 
-async function editOrReply(ctx: Context, text: string, replyMarkup: InlineKeyboard) {
+async function editOrReply(
+  ctx: Context,
+  text: string,
+  replyMarkup: InlineKeyboard,
+  extra?: { protect_content?: boolean }
+) {
   if (ctx.callbackQuery?.message) {
     try {
       await ctx.editMessageText(text, {
@@ -68,7 +77,8 @@ async function editOrReply(ctx: Context, text: string, replyMarkup: InlineKeyboa
   }
   await ctx.reply(text, {
     parse_mode: "HTML",
-    reply_markup: replyMarkup
+    reply_markup: replyMarkup,
+    ...(extra?.protect_content ? { protect_content: true } : {})
   });
 }
 
@@ -112,8 +122,16 @@ async function renderCatalogPage(
 
   const kb = new InlineKeyboard();
   for (const item of res.items) {
-    const stockBadge = item.inStock ? `${item.stock} left` : "Out";
-    kb.text(`${item.title.slice(0, 28)} · ⭐${item.sellingPriceXtr} (${stockBadge})`, `prod:${item.id}:1`).row();
+    const deliveryIcon = item.deliveryMode === "MANUAL" ? "🤝" : "⚡";
+    const stockBadge = !item.inStock
+      ? "Out"
+      : item.stockUnlimited
+        ? "Unlimited"
+        : `${item.stock} left`;
+    kb.text(
+      `${deliveryIcon} ${item.title.slice(0, 28)} · ⭐${item.sellingPriceXtr} (${stockBadge})`,
+      `prod:${item.id}:1`
+    ).row();
   }
 
   const navPrefix = options.categorySlug ? `cat:slug:${options.categorySlug}` : "cat:all";
@@ -143,46 +161,63 @@ async function renderProductDetail(
   productId: string,
   qty: number
 ) {
+  const env = getEnv();
   const product = await getPublicProduct(prisma, productId);
   if (!product) {
     await editOrReply(
       ctx,
       "⚠️ Product is unavailable or lacks active resale authorization.",
-      new InlineKeyboard().text("📦 Back to Catalog", "cat:all:1")
+      new InlineKeyboard().text("📦 Back to Products", "cat:all:1")
     );
     return;
   }
 
-  const clampedQty = Math.max(1, Math.min(Math.max(1, product.stock), Math.min(10, qty)));
+  const isLiveMode = env.SUPPLIER_ADAPTER_MODE === "http";
+  const maxQty = isLiveMode ? 1 : 10;
+  const availableCap = product.stockUnlimited ? maxQty : Math.min(maxQty, Math.max(1, product.stock));
+  const clampedQty = isLiveMode ? 1 : Math.max(1, Math.min(availableCap, qty));
   const totalXtr = product.sellingPriceXtr * clampedQty;
 
   const kb = new InlineKeyboard();
   if (product.inStock) {
-    kb.text("➖", `prod:${product.id}:${Math.max(1, clampedQty - 1)}`)
-      .text(`Qty: ${clampedQty}`, "noop")
-      .text("➕", `prod:${product.id}:${Math.min(product.stock, clampedQty + 1)}`)
-      .row()
-      .text(`⭐ Buy Now (${totalXtr} XTR)`, `buy:${product.id}:${clampedQty}`)
-      .row();
+    if (!isLiveMode) {
+      kb.text("➖", `prod:${product.id}:${Math.max(1, clampedQty - 1)}`)
+        .text(`Qty: ${clampedQty}`, "noop")
+        .text("➕", `prod:${product.id}:${Math.min(availableCap, clampedQty + 1)}`)
+        .row();
+    }
+    kb.text(`⭐ Buy Now (${totalXtr} XTR)`, `buy:${product.id}:${clampedQty}`).row();
   } else {
     kb.text("⛔ Currently Out of Stock", "noop").row();
   }
-  kb.text("📦 Catalog", "cat:all:1").text("🏠 Menu", "menu:home");
+  kb.text("📦 Products", "cat:all:1").text("🏠 Menu", "menu:home");
 
-  const text = [
+  const lines = [
     `<b>${escapeHtml(product.title)}</b>`,
     `SKU: <code>${escapeHtml(product.sku)}</code> · ${escapeHtml(product.category.name)}`,
-    ``,
+    "",
     escapeHtml(product.description),
-    ``,
+    "",
     `<b>Price:</b> ⭐ ${product.sellingPriceXtr} XTR each`,
-    `<b>Stock:</b> ${product.inStock ? `${product.stock} available` : "Out of stock"}`,
-    product.warrantyTerms ? `<b>Warranty:</b> ${escapeHtml(product.warrantyTerms)}` : ""
-  ]
-    .filter(Boolean)
-    .join("\n");
+    `<b>Delivery:</b> ${
+      product.deliveryMode === "MANUAL"
+        ? "🤝 Manual — awaiting supplier processing"
+        : "⚡ Instant — subject to availability"
+    }`,
+    `<b>Stock:</b> ${
+      product.inStock
+        ? product.stockUnlimited
+          ? "Unlimited"
+          : `${product.stock} available`
+        : "Out of stock"
+    }`,
+    product.warrantyTerms ? `<b>Warranty:</b> ${escapeHtml(product.warrantyTerms)}` : "",
+    isLiveMode
+      ? "<i>Note: Your Telegram @username is shared with the supplier strictly for order delivery.</i>"
+      : ""
+  ].filter(Boolean);
 
-  await editOrReply(ctx, text, kb);
+  await editOrReply(ctx, lines.join("\n"), kb);
 }
 
 async function renderDeliveredCredentials(
@@ -191,6 +226,11 @@ async function renderDeliveredCredentials(
   orderId: string,
   userId: string
 ) {
+  if (!isPrivateChat(ctx)) {
+    await ctx.reply("For your security, open a private chat with the bot to view deliveries.");
+    return;
+  }
+
   const delivery = await getDecryptedDeliveryForCustomer(prisma, { orderId, userId });
   if (!delivery) {
     await ctx.reply("No digital delivery payload is available for this order yet.");
@@ -209,6 +249,7 @@ async function renderDeliveredCredentials(
 
   await ctx.reply(lines.join("\n"), {
     parse_mode: "HTML",
+    protect_content: true,
     reply_markup: new InlineKeyboard().text("🧾 My Orders", "orders:1")
   });
 }
@@ -228,8 +269,43 @@ export function createTelegramBot(options?: {
     );
   });
 
+  // Admin-only commands (private chat + allowlisted Telegram admin IDs)
+  bot.command("sync", async (ctx) => {
+    if (!isPrivateChat(ctx) || !getAdminChatIds(env).includes(String(ctx.from?.id ?? ""))) {
+      await ctx.reply("Not authorized.");
+      return;
+    }
+    if (env.QUEUE_MODE !== "bullmq") {
+      await ctx.reply("Sync worker not configured.");
+      return;
+    }
+    const { getSupplierSyncQueue } = await import("@tindiovault/worker");
+    await getSupplierSyncQueue().add("catalog-sync", { type: "catalog-sync" });
+    await ctx.reply("Catalog refresh queued. Check the admin dashboard for results.");
+  });
+
+  bot.command("supplierbalance", async (ctx) => {
+    if (!isPrivateChat(ctx) || !getAdminChatIds(env).includes(String(ctx.from?.id ?? ""))) {
+      await ctx.reply("Not authorized.");
+      return;
+    }
+    const latestSync = await prisma.supplierSyncLog.findFirst({
+      where: { status: "SUCCEEDED" },
+      orderBy: { finishedAt: "desc" }
+    });
+    const balanceText =
+      latestSync?.supplierBalanceUsd !== null && latestSync?.supplierBalanceUsd !== undefined
+        ? `$${Number(latestSync.supplierBalanceUsd).toFixed(2)} USD`
+        : "Not yet recorded";
+    await ctx.reply(`Last recorded supplier balance: ${balanceText}`);
+  });
+
   // 1. /start & Main Menu
   bot.command("start", async (ctx) => {
+    if (!isPrivateChat(ctx)) {
+      await ctx.reply("Please message me in a private chat to browse and purchase.");
+      return;
+    }
     const user = await ensureCustomer(prisma, ctx);
     const settings = await prisma.businessSetting.findUnique({ where: { id: "default" } });
     const brand = settings?.brandName ?? env.APP_BRAND_NAME;
@@ -242,7 +318,7 @@ export function createTelegramBot(options?: {
     const text = [
       `<b>${escapeHtml(brand)} — Verified Digital Goods Vault</b>`,
       "",
-      "Browse authorized digital vouchers & software keys, pay with Telegram Stars (XTR), and receive instant encrypted delivery.",
+      "Browse authorized digital vouchers & software keys, pay with Telegram Stars (XTR), and receive private digital delivery.",
       "",
       `<i>Storefront Mini App:</i> ${escapeHtml(env.NEXT_PUBLIC_MINIAPP_URL)}`
     ].join("\n");
@@ -297,6 +373,10 @@ export function createTelegramBot(options?: {
   // 3. Search
   bot.callbackQuery("search:prompt", async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) {
+      await ctx.reply("Please use private chat to search products.");
+      return;
+    }
     if (ctx.from) {
       pendingInputByTelegramId.set(String(ctx.from.id), { kind: "search" });
     }
@@ -304,10 +384,11 @@ export function createTelegramBot(options?: {
   });
 
   bot.command("search", async (ctx) => {
+    if (!isPrivateChat(ctx)) return;
     const query = ctx.match?.trim();
     if (!query) {
       if (ctx.from) pendingInputByTelegramId.set(String(ctx.from.id), { kind: "search" });
-      await ctx.reply("🔍 Send `/search <keyword>` or reply with a search term.");
+      await ctx.reply("🔍 Send /search <keyword> or reply with a search term.");
       return;
     }
     await renderCatalogPage(ctx, prisma, { search: query, page: 1 });
@@ -321,6 +402,10 @@ export function createTelegramBot(options?: {
 
   bot.callbackQuery(/^buy:([^:]+):(\d+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) {
+      await ctx.reply("Purchases are only allowed in a private chat with the bot.");
+      return;
+    }
     const user = await ensureCustomer(prisma, ctx);
     if (!user) return;
 
@@ -346,6 +431,7 @@ export function createTelegramBot(options?: {
 
   bot.callbackQuery(/^terms:accept_buy:([^:]+):(\d+)$/, async (ctx) => {
     await ctx.answerCallbackQuery("Terms accepted");
+    if (!isPrivateChat(ctx)) return;
     const user = await ensureCustomer(prisma, ctx);
     if (!user) return;
     await acceptUserTerms(prisma, user.id);
@@ -354,6 +440,7 @@ export function createTelegramBot(options?: {
 
   bot.callbackQuery(/^devpay:([^:]+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) return;
     const user = await ensureCustomer(prisma, ctx);
     if (!user) return;
 
@@ -413,6 +500,7 @@ export function createTelegramBot(options?: {
   });
 
   bot.on("message:successful_payment", async (ctx) => {
+    if (!isPrivateChat(ctx)) return;
     const sp = ctx.message.successful_payment;
     const user = await ensureCustomer(prisma, ctx);
     if (!user) return;
@@ -435,7 +523,7 @@ export function createTelegramBot(options?: {
 
     await notifyAdminChats(
       bot,
-      `💳 <b>Stars Payment Verified</b>\nOrder: <code>${escapeHtml(paymentRes.orderNumber)}</code>\nAmount: ⭐ ${sp.total_amount} XTR\nStatus: <code>${escapeHtml(order?.status ?? "QUEUED")}</code>`
+      `💳 <b>Stars Payment ${paymentRes.duplicateChargeFlagged ? "Duplicate Review" : "Verified"}</b>\nOrder: <code>${escapeHtml(paymentRes.orderNumber)}</code>\nAmount: ⭐ ${sp.total_amount} XTR\nStatus: <code>${escapeHtml(order?.status ?? "QUEUED")}</code>`
     );
 
     if (order?.status === "FULFILLED" && order.delivery) {
@@ -444,6 +532,14 @@ export function createTelegramBot(options?: {
         { parse_mode: "HTML" }
       );
       await renderDeliveredCredentials(ctx, prisma, order.id, user.id);
+    } else if (order?.status === "SUPPLIER_PROCESSING") {
+      await ctx.reply(
+        `⏳ <b>Payment Verified — Manual Processing</b>\nOrder: <code>${escapeHtml(order.orderNumber)}</code>\nYour order is queued with our supplier. You will be notified here when delivery is ready.`,
+        {
+          parse_mode: "HTML",
+          reply_markup: new InlineKeyboard().text("🧾 View Order", `order:${paymentRes.orderId}`)
+        }
+      );
     } else {
       await ctx.reply(
         `✅ <b>Payment Verified</b>\nOrder: <code>${escapeHtml(paymentRes.orderNumber)}</code>\nCurrent status: <code>${escapeHtml(order?.status ?? "FULFILLMENT_QUEUED")}</code>`,
@@ -458,6 +554,10 @@ export function createTelegramBot(options?: {
   // 6. Order History, Tracking, Delivery Reveal & Refund Request
   bot.callbackQuery(/^orders:(\d+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) {
+      await ctx.reply("Please open a private chat to view your order history.");
+      return;
+    }
     const user = await ensureCustomer(prisma, ctx);
     if (!user) return;
 
@@ -466,7 +566,7 @@ export function createTelegramBot(options?: {
     for (const o of orders) {
       kb.text(`${o.orderNumber} · ⭐${o.totalXtr} · ${o.status}`, `order:${o.id}`).row();
     }
-    kb.text("📦 Catalog", "cat:all:1").text("🏠 Menu", "menu:home");
+    kb.text("📦 Products", "cat:all:1").text("🏠 Menu", "menu:home");
 
     const text =
       orders.length === 0
@@ -478,6 +578,7 @@ export function createTelegramBot(options?: {
 
   bot.callbackQuery(/^order:([^:]+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) return;
     const user = await ensureCustomer(prisma, ctx);
     if (!user) return;
 
@@ -496,7 +597,9 @@ export function createTelegramBot(options?: {
       kb.text("🔐 Reveal Delivery Credentials", `deliver:${order.id}`).row();
     }
     if (
-      ["FULFILLED", "FAILED", "UNCERTAIN", "PAID_VERIFIED"].includes(order.status) &&
+      ["FULFILLED", "FAILED", "UNCERTAIN", "PAID_VERIFIED", "SUPPLIER_PROCESSING"].includes(
+        order.status
+      ) &&
       order.refundRequests.length === 0
     ) {
       kb.text("💸 Request Refund", `refund:ask:${order.id}`).row();
@@ -524,6 +627,10 @@ export function createTelegramBot(options?: {
 
   bot.callbackQuery(/^deliver:([^:]+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) {
+      await ctx.reply("Open a private chat with the bot to reveal your delivery.");
+      return;
+    }
     const user = await ensureCustomer(prisma, ctx);
     if (!user) return;
     await renderDeliveredCredentials(ctx, prisma, ctx.match[1]!, user.id);
@@ -531,6 +638,7 @@ export function createTelegramBot(options?: {
 
   bot.callbackQuery(/^refund:ask:([^:]+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) return;
     if (ctx.from) {
       pendingInputByTelegramId.set(String(ctx.from.id), {
         kind: "refund",
@@ -540,9 +648,10 @@ export function createTelegramBot(options?: {
     await ctx.reply("💸 Please reply with the reason for your refund request:");
   });
 
-  // 7. Support, /paysupport & Terms
+  // 7. Support, /paysupport & Terms (Always accessible even if live checkout is paused)
   bot.callbackQuery("support:menu", async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) return;
     const kb = new InlineKeyboard()
       .text("💳 Payment Issue", "support:cat:PAYMENT")
       .text("🔐 Delivery Issue", "support:cat:DELIVERY")
@@ -561,14 +670,18 @@ export function createTelegramBot(options?: {
 
   bot.callbackQuery(/^support:cat:(GENERAL|PAYMENT|DELIVERY|REFUND)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) return;
     const category = ctx.match[1] as TicketCategory;
     if (ctx.from) {
       pendingInputByTelegramId.set(String(ctx.from.id), { kind: "support", category });
     }
-    await ctx.reply(`📝 Describe your ${category.toLowerCase()} issue and send it as your next message:`);
+    await ctx.reply(
+      `📝 Describe your ${category.toLowerCase()} issue and send it as your next message:`
+    );
   });
 
   bot.command("support", async (ctx) => {
+    if (!isPrivateChat(ctx)) return;
     if (ctx.from) {
       pendingInputByTelegramId.set(String(ctx.from.id), {
         kind: "support",
@@ -582,6 +695,7 @@ export function createTelegramBot(options?: {
   });
 
   bot.command("paysupport", async (ctx) => {
+    if (!isPrivateChat(ctx)) return;
     const user = await ensureCustomer(prisma, ctx);
     const settings = await prisma.businessSetting.findUnique({ where: { id: "default" } });
     const supportHandle = settings?.supportHandle ?? env.APP_SUPPORT_HANDLE;
@@ -615,23 +729,32 @@ export function createTelegramBot(options?: {
     await editOrReply(ctx, `📜 <b>Terms & Conditions</b>\n\n${escapeHtml(termsText)}`, kb);
   }
 
-  bot.command("terms", showTerms);
+  bot.command("terms", async (ctx) => {
+    if (!isPrivateChat(ctx)) return;
+    await showTerms(ctx);
+  });
   bot.callbackQuery("terms:view", async (ctx) => {
     await ctx.answerCallbackQuery();
     await showTerms(ctx);
   });
 
   bot.callbackQuery("terms:accept", async (ctx) => {
+    if (!isPrivateChat(ctx)) return;
     const user = await ensureCustomer(prisma, ctx);
     if (user) {
       await acceptUserTerms(prisma, user.id);
     }
     await ctx.answerCallbackQuery("Terms accepted");
-    await editOrReply(ctx, "✅ Terms accepted. You may now browse and checkout.", buildMainMenuKeyboard());
+    await editOrReply(
+      ctx,
+      "✅ Terms accepted. You may now browse and checkout.",
+      buildMainMenuKeyboard()
+    );
   });
 
   // 8. Conversational text input (Search / Support / Refund reason)
   bot.on("message:text", async (ctx) => {
+    if (!isPrivateChat(ctx)) return;
     const text = ctx.message.text.trim();
     if (text.startsWith("/")) return;
     const fromId = ctx.from ? String(ctx.from.id) : null;
@@ -663,7 +786,7 @@ export function createTelegramBot(options?: {
       });
       await notifyAdminChats(
         bot,
-        `🛟 <b>New Support Ticket ${escapeHtml(ticket.ticketNumber)}</b>\nCategory: ${mode.category}\nUser: <code>${escapeHtml(user.telegramId)}</code>\nMessage: ${escapeHtml(text.slice(0, 200))}`
+        `🛟 <b>New Support Ticket ${escapeHtml(ticket.ticketNumber)}</b>\nCategory: ${mode.category}\nUser: <code>${escapeHtml(user.telegramId)}</code>`
       );
       await ctx.reply(
         `✅ Support ticket <code>${escapeHtml(ticket.ticketNumber)}</code> opened. Our team will respond shortly.`,
@@ -681,7 +804,7 @@ export function createTelegramBot(options?: {
         });
         await notifyAdminChats(
           bot,
-          `💸 <b>New Refund Request</b>\nOrder ID: <code>${escapeHtml(mode.orderId)}</code>\nAmount: ⭐ ${req.requestedXtr} XTR\nReason: ${escapeHtml(text.slice(0, 200))}`
+          `💸 <b>New Refund Request</b>\nOrder ID: <code>${escapeHtml(mode.orderId)}</code>\nAmount: ⭐ ${req.requestedXtr} XTR`
         );
         await ctx.reply(
           `✅ Refund request submitted (⭐ ${req.requestedXtr} XTR). An operator will review it shortly.`,
@@ -702,6 +825,7 @@ export function createTelegramBot(options?: {
     productId: string,
     quantity: number
   ) {
+    const runtimeEnv = getEnv();
     try {
       const order = await createCheckoutOrder(db, {
         userId,
@@ -712,7 +836,11 @@ export function createTelegramBot(options?: {
 
       if (!livePayments) {
         const kb = new InlineKeyboard();
-        if (env.NODE_ENV !== "production") {
+        if (
+          runtimeEnv.NODE_ENV !== "production" &&
+          runtimeEnv.SUPPLIER_ADAPTER_MODE === "mock" &&
+          !runtimeEnv.ENABLE_LIVE_SUPPLIER_PURCHASES
+        ) {
           kb.text("🧪 [Dev] Simulate Verified XTR Payment", `devpay:${order.id}`).row();
         }
         kb.text("🏠 Main Menu", "menu:home");
@@ -735,14 +863,14 @@ export function createTelegramBot(options?: {
         `Order ${order.orderNumber} (${quantity}x digital product)`,
         order.invoicePayload,
         "XTR",
-        [{ label: `${title.slice(0, 24)} x${quantity}`, amount: order.totalXtr }],
+        [{ label: "TindioVault Order", amount: order.totalXtr }],
         { provider_token: "" }
       );
     } catch (err) {
       await editOrReply(
         ctx,
         `⚠️ Checkout failed: ${escapeHtml(err instanceof Error ? err.message : "Unable to start checkout")}`,
-        new InlineKeyboard().text("📦 Catalog", "cat:all:1")
+        new InlineKeyboard().text("📦 Products", "cat:all:1")
       );
     }
   }

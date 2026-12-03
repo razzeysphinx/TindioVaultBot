@@ -11,7 +11,8 @@ import { jsonError, requireAdminSession } from "@/lib/server-auth";
 
 const processSchema = z.object({
   approve: z.boolean(),
-  adminNote: z.string().max(300).optional()
+  adminNote: z.string().max(300).optional(),
+  allowPartialMultiItemOverride: z.boolean().optional()
 });
 
 export async function POST(
@@ -26,7 +27,9 @@ export async function POST(
     const body = processSchema.parse(await req.json());
     const prisma = getPrisma();
     const env = getEnv();
-    const livePaymentsEnabled = await isLivePaymentsEnabled(prisma);
+    // Refunds must stay operational whenever ENABLE_LIVE_PAYMENTS is configured, even if new sales are paused
+    const canRefundLiveStars =
+      env.ENABLE_LIVE_PAYMENTS || (await isLivePaymentsEnabled(prisma));
 
     const updated = await processRefundRequest(prisma, {
       refundRequestId: id,
@@ -34,10 +37,12 @@ export async function POST(
       adminRole: auth.session.role,
       approve: body.approve,
       adminNote: body.adminNote,
-      livePaymentsEnabled,
+      allowPartialMultiItemOverride: body.allowPartialMultiItemOverride,
+      livePaymentsEnabled: canRefundLiveStars,
       telegramRefundFn: async (telegramUserId, telegramPaymentChargeId) => {
         const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/refundStarPayment`, {
           method: "POST",
+          redirect: "error",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             user_id: Number(telegramUserId),

@@ -22,6 +22,8 @@ export interface AdminOverviewData {
       supplierCostUsd: number;
       refundImpactUsd: number;
       hostingAllocationUsd: number;
+      duplicateChargeAdjustmentUsd?: number;
+      payoutIsEstimate?: boolean;
       estimatedProfitUsd: number;
       realizedProfitUsd: number;
       netMarginPct: number;
@@ -30,8 +32,19 @@ export interface AdminOverviewData {
       pendingRefundsCount: number;
       openTicketsCount: number;
       reviewOrdersCount: number;
+      manualPendingCount?: number;
+      uncertainCount?: number;
       lowStockCount: number;
+      duplicatePaymentsCount?: number;
     };
+    workerHeartbeat?: {
+      lastSeenAt: string | null;
+      healthy: boolean;
+    };
+    syncCursor?: {
+      cursor: string;
+      lastPolledAt: string | null;
+    } | null;
     dailySeries: Array<{
       date: string;
       grossXtr: number;
@@ -64,9 +77,12 @@ export interface AdminOverviewData {
     lastError: string | null;
   };
   safetyPosture: {
+    livePaymentsReady?: boolean;
     livePaymentsEnabled: boolean;
     liveSupplierPurchasesEnabled: boolean;
     adapterMode: string;
     docsVerified: boolean;
+    contractConfirmed?: boolean;
+    currency?: string;
   };
 }

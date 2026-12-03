@@ -36,20 +36,88 @@ describe("Environment safety gates & secret redaction", () => {
         SUPPLIER_API_DOCS_VERIFIED: "false"
       })
     ).toThrow(/SUPPLIER_API_DOCS_VERIFIED/);
+
+    const prodBase = {
+      NODE_ENV: "production",
+      BOT_TOKEN: "7123456789:AAH_real_production_bot_token_123456",
+      DELIVERY_ENCRYPTION_KEY: "f".repeat(64),
+      ADMIN_SESSION_SECRET: "very-strong-random-prod-admin-session-secret-9999",
+      TELEGRAM_WEBHOOK_SECRET: "strong_webhook_secret_token_value",
+      SUPPLIER_WEBHOOK_SECRET: "strong_supplier_webhook_secret_token_value",
+      ADMIN_SEED_PASSWORD: "SuperStrongProdSeedPassword!2026",
+      NEXT_PUBLIC_APP_URL: "https://shop.tindiovault.example",
+      NEXT_PUBLIC_MINIAPP_URL: "https://shop.tindiovault.example/miniapp",
+      BOT_WEBHOOK_URL: "https://bot.tindiovault.example/api/telegram/webhook",
+      REDIS_URL: "redis://redis.internal:6379"
+    };
+
+    expect(parseEnv(prodBase).NODE_ENV).toBe("production");
+
+    // Blocks insecure defaults, placeholder BOT_TOKEN, non-HTTPS URLs, and invalid REDIS_URL without echoing values
+    const badProdSecret = "dev-admin-session-secret-change-me-32chars";
+    try {
+      parseEnv({ ...prodBase, ADMIN_SESSION_SECRET: badProdSecret });
+      expect.fail("Expected insecure production secret error");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      expect(msg).not.toContain(badProdSecret);
+    }
+
+    expect(() =>
+      parseEnv({ ...prodBase, BOT_TOKEN: "123456:REPLACE_WITH_TELEGRAM_BOT_TOKEN" })
+    ).toThrow(/BOT_TOKEN/);
+    expect(() =>
+      parseEnv({ ...prodBase, NEXT_PUBLIC_MINIAPP_URL: "http://shop.tindiovault.example/miniapp" })
+    ).toThrow(/HTTPS/);
+    expect(() => parseEnv({ ...prodBase, REDIS_URL: "http://localhost:6379" })).toThrow(/REDIS_URL/);
+    expect(() =>
+      parseEnv({ ...prodBase, SUPPLIER_CONNECTION_CODE: "conn_bad_base64_!!!" })
+    ).toThrow();
+
+    try {
+      parseEnv({ SUPPLIER_CURRENCY: "conn_super_secret_should_never_echo" });
+      expect.fail("Expected SUPPLIER_CURRENCY validation error");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      expect(msg).not.toContain("conn_");
+      expect(msg).not.toContain("super_secret");
+    }
   });
 
-  it("redacts tokens, URL credentials, and license payloads", () => {
+  it("redacts tokens, URL credentials, conn_ strings, larastock domains, codes, and deep objects", () => {
+    let deep: Record<string, unknown> = { leaf: "ok" };
+    for (let i = 0; i < 15; i += 1) {
+      deep = { child: deep };
+    }
+
     const clean = redactSecrets({
       botToken: "123456789:ABCDEFghijklmnopqrstuvwxyz1234567",
       databaseUrl: "postgresql://postgres:supersecret@db.host:5432/app",
-      nested: { licenseKey: "SECRET-KEY-999", okField: "TV-SKU-1" },
-      header: "Bearer my-secret-jwt-token"
+      connString: "conn_eyJrIjoic2tfc2VjcmV0XzEyMzQ1Njc4IiwidSI6Imh0dHBzOi8vbGFyYXN0b2NrLnN0b3JlL2FwaS9tIn0=",
+      stripeLike: "sk_live_abc123def456",
+      supplierUrl: "https://larastock.store/api/merchant-hidden-path/products",
+      note: "failed calling https://larastock.store/api/merchant-hidden-path/products",
+      nested: {
+        licenseKey: "SECRET-KEY-999",
+        codes: ["CODE-1", "CODE-2"],
+        buyer_info: "@private_buyer",
+        okField: "TV-SKU-1"
+      },
+      header: "Bearer my-secret-jwt-token",
+      deep
     });
     expect(clean.botToken).toBe("[REDACTED]");
     expect(clean.databaseUrl).toBe("postgresql://[REDACTED]:[REDACTED]@db.host:5432/app");
+    expect(clean.connString).toBe("[REDACTED_CONNECTION_CODE]");
+    expect(clean.stripeLike).toBe("[REDACTED_API_KEY]");
+    expect(clean.supplierUrl).toBe("[REDACTED]");
+    expect(clean.note).toBe("failed calling [REDACTED_SUPPLIER_URL]");
     expect(clean.nested.licenseKey).toBe("[REDACTED]");
+    expect(clean.nested.codes).toBe("[REDACTED]");
+    expect(clean.nested.buyer_info).toBe("[REDACTED]");
     expect(clean.nested.okField).toBe("TV-SKU-1");
     expect(clean.header).toBe("Bearer [REDACTED]");
+    expect(JSON.stringify(clean.deep)).toContain("[REDACTED_DEEP_OBJECT]");
   });
 });
 

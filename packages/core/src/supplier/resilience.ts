@@ -5,7 +5,7 @@ export class TokenBucketRateLimiter {
   private readonly refillPerSecond: number;
 
   constructor(ratePerSecond: number, burstCapacity?: number) {
-    this.refillPerSecond = Math.max(0.5, ratePerSecond);
+    this.refillPerSecond = Math.max(0.1, ratePerSecond);
     this.capacity = Math.max(1, burstCapacity ?? Math.ceil(this.refillPerSecond));
     this.tokens = this.capacity;
     this.lastRefillMs = Date.now();

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Download, RefreshCw, Save, Shield, UserPlus } from "lucide-react";
+import { Download, PauseOctagon, PlugZap, RefreshCw, Save, Shield, UserPlus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -29,6 +29,17 @@ export function GovernancePanel({
       circuitState: string;
     };
     balance: { availableBalanceUsd: number } | null;
+    syncCursor?: { cursor: string; lastPolledAt: string | null } | null;
+    workerHeartbeat?: { lastSeenAt: string | null; healthy: boolean };
+    counts?: { manualPendingCount: number; uncertainCount: number };
+    gates?: {
+      currency: string;
+      contractConfirmed: boolean;
+      catalogCompleteConfirmed: boolean;
+      connectionConfigured: boolean;
+      livePaymentsEnabled: boolean;
+      liveSupplierPurchasesEnabled: boolean;
+    };
     syncLogs: Array<{
       id: string;
       adapterMode: string;
@@ -91,6 +102,10 @@ export function GovernancePanel({
     enableLiveSupplierPurchases: boolean;
     supplierAdapterMode: string;
     supplierApiDocsVerified: boolean;
+    supplierLiveContractConfirmed?: boolean;
+    supplierCatalogCompleteConfirmed?: boolean;
+    supplierCurrency?: string;
+    queueMode?: string;
   } | null>(null);
 
   const load = React.useCallback(async () => {
@@ -138,22 +153,33 @@ export function GovernancePanel({
     load();
   }, [load]);
 
-  async function runSync() {
+  async function runSupplierAction(action: "sync" | "test_connection" | "pause_sales") {
     try {
       const res = await fetch("/api/admin/supplier", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "sync" })
+        body: JSON.stringify({ action })
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error?.message ?? "Sync failed");
-      onFeedback(
-        "success",
-        `Synced ${json.result.productsSynced} products (${json.result.productsCreated} new, unauthorized by default)`
-      );
+      if (!res.ok) throw new Error(json.error?.message ?? "Supplier action failed");
+      if (action === "test_connection") {
+        onFeedback(
+          json.connection?.ok ? "success" : "error",
+          json.connection?.message ?? "Connection test finished"
+        );
+      } else if (action === "pause_sales") {
+        onFeedback("success", "Emergency sales pause activated");
+      } else if (json.queued) {
+        onFeedback("success", json.message);
+      } else {
+        onFeedback(
+          "success",
+          `Synced ${json.result.productsSynced} products (${json.result.productsCreated} new, unauthorized by default)`
+        );
+      }
       await load();
     } catch (err) {
-      onFeedback("error", err instanceof Error ? err.message : "Sync failed");
+      onFeedback("error", err instanceof Error ? err.message : "Supplier request failed");
     }
   }
 
@@ -185,7 +211,7 @@ export function GovernancePanel({
           role: newRole
         })
       });
-      const json = await res.json();
+      const json = (await res.json()) as { error?: { message: string } };
       if (!res.ok) throw new Error(json.error?.message ?? "Failed");
       setNewEmail("");
       setNewName("");
@@ -216,7 +242,7 @@ export function GovernancePanel({
           termsText: settingsForm.termsText
         })
       });
-      const json = await res.json();
+      const json = (await res.json()) as { error?: { message: string } };
       if (!res.ok) throw new Error(json.error?.message ?? "Save failed");
       onFeedback("success", "Business settings saved");
       await load();
@@ -233,32 +259,70 @@ export function GovernancePanel({
             <div>
               <h2 className="text-sm font-semibold text-ink">Stock Lara Supplier Integration</h2>
               <p className="text-xs text-ink-muted">
-                Live HTTP purchasing remains disabled until official supplier docs are verified and
-                approved.
+                Credentials remain masked server-side. Polling is authoritative until webhook signing
+                is confirmed.
               </p>
             </div>
             {canSyncSupplier && (
-              <Button size="sm" onClick={runSync}>
-                <RefreshCw className="h-4 w-4" />
-                Sync Catalog Now
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => runSupplierAction("test_connection")}
+                >
+                  <PlugZap className="h-4 w-4" />
+                  Test Connection
+                </Button>
+                <Button size="sm" onClick={() => runSupplierAction("sync")}>
+                  <RefreshCw className="h-4 w-4" />
+                  Sync Catalog Now
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => runSupplierAction("pause_sales")}
+                >
+                  <PauseOctagon className="h-4 w-4" />
+                  Pause New Sales
+                </Button>
+              </div>
             )}
           </CardHeader>
-          <CardContent className="grid gap-4 sm:grid-cols-4">
-            <Stat label="Adapter Mode" value={supplierData?.health.mode.toUpperCase() ?? "—"} />
-            <Stat
-              label="Docs Verified"
-              value={supplierData?.health.docsVerified ? "YES" : "NO (MOCK)"}
-            />
-            <Stat label="Circuit Breaker" value={supplierData?.health.circuitState ?? "—"} />
-            <Stat
-              label="Supplier Balance"
-              value={
-                supplierData?.balance
-                  ? formatUsd(supplierData.balance.availableBalanceUsd)
-                  : "Unavailable"
-              }
-            />
+          <CardContent className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-4">
+              <Stat label="Adapter Mode" value={supplierData?.health.mode.toUpperCase() ?? "—"} />
+              <Stat
+                label="Credentials"
+                value={supplierData?.gates?.connectionConfigured ? "CONFIGURED" : "NOT SET"}
+              />
+              <Stat label="Currency" value={supplierData?.gates?.currency ?? "UNCONFIRMED"} />
+              <Stat
+                label="Supplier Balance"
+                value={
+                  supplierData?.balance
+                    ? formatUsd(supplierData.balance.availableBalanceUsd)
+                    : "Unavailable"
+                }
+              />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-4">
+              <Stat
+                label="Worker Heartbeat"
+                value={supplierData?.workerHeartbeat?.healthy ? "HEALTHY" : "OFFLINE/IDLE"}
+              />
+              <Stat
+                label="Sync Cursor"
+                value={supplierData?.syncCursor?.cursor ?? "0"}
+              />
+              <Stat
+                label="Manual Pending"
+                value={String(supplierData?.counts?.manualPendingCount ?? 0)}
+              />
+              <Stat
+                label="Uncertain Orders"
+                value={String(supplierData?.counts?.uncertainCount ?? 0)}
+              />
+            </div>
           </CardContent>
         </Card>
 
@@ -299,7 +363,8 @@ export function GovernancePanel({
           <div>
             <h2 className="text-sm font-semibold text-ink">Sales & Profitability Reports</h2>
             <p className="text-xs text-ink-muted">
-              Includes supplier cost, FX, Stars payout rate, refunds, and amortized hosting cost.
+              Includes supplier cost, FX, estimated Stars payout rate, refunds, and amortized
+              hosting cost.
             </p>
           </div>
           <div className="flex gap-2">
@@ -328,7 +393,7 @@ export function GovernancePanel({
                 </span>
                 <span className="font-mono tabular-nums text-ink-secondary">
                   {s.fulfilledCount}/{s.ordersCount} fulfilled · {formatXtr(s.grossXtr)} · Est{" "}
-                  {formatUsd(s.estimatedProfitUsd)} · Realized {formatUsd(s.realizedProfitUsd)}
+                  {formatUsd(s.estimatedProfitUsd)} · Net {formatUsd(s.realizedProfitUsd)}
                 </span>
               </div>
             ))
@@ -467,16 +532,25 @@ export function GovernancePanel({
         {envGates && (
           <div className="flex flex-wrap gap-2 rounded-xl border border-hairline bg-subtle p-4 text-xs">
             <Badge variant={envGates.enableLivePayments ? "verified" : "stars"}>
-              ENV LIVE_PAYMENTS: {String(envGates.enableLivePayments)}
+              LIVE_PAYMENTS: {String(envGates.enableLivePayments)}
             </Badge>
             <Badge variant={envGates.enableLiveSupplierPurchases ? "verified" : "stars"}>
-              ENV LIVE_SUPPLIER: {String(envGates.enableLiveSupplierPurchases)}
+              LIVE_SUPPLIER: {String(envGates.enableLiveSupplierPurchases)}
             </Badge>
             <Badge variant="neutral">
               ADAPTER: {envGates.supplierAdapterMode.toUpperCase()}
             </Badge>
             <Badge variant={envGates.supplierApiDocsVerified ? "verified" : "danger"}>
               DOCS_VERIFIED: {String(envGates.supplierApiDocsVerified)}
+            </Badge>
+            <Badge variant={envGates.supplierLiveContractConfirmed ? "verified" : "danger"}>
+              CONTRACT_CONFIRMED: {String(Boolean(envGates.supplierLiveContractConfirmed))}
+            </Badge>
+            <Badge variant={envGates.supplierCatalogCompleteConfirmed ? "verified" : "danger"}>
+              CATALOG_COMPLETE: {String(Boolean(envGates.supplierCatalogCompleteConfirmed))}
+            </Badge>
+            <Badge variant={envGates.supplierCurrency === "USD" ? "verified" : "stars"}>
+              CURRENCY: {envGates.supplierCurrency ?? "UNCONFIRMED"}
             </Badge>
           </div>
         )}

@@ -9,12 +9,15 @@ export function hashAdminPassword(password: string): string {
   return `scrypt:${salt}:${derived}`;
 }
 
+export const CURRENT_TERMS_VERSION = "2026-12-02";
+
 export const DEFAULT_TERMS_TEXT = [
-  "TindioVault Digital Goods Terms of Service (v2026-12-01)",
-  "1. Digital Delivery: Verified license keys and account credentials are delivered digitally via Telegram Bot and Mini App immediately after Telegram Stars (XTR) payment verification.",
-  "2. Authorized Products Only: TindioVault only sells digital goods with verified supplier resale authorization.",
-  "3. Refunds & Support: If a delivery fails, arrives invalid, or cannot be fulfilled by the supplier, contact /paysupport or request a refund from your Order History. Approved refunds are returned in Telegram Stars (XTR).",
-  "4. Acceptable Use: Credentials must not be resold or shared in violation of the issuer's terms."
+  `TindioVault Digital Goods & Privacy Terms (v${CURRENT_TERMS_VERSION})`,
+  "1. Digital Fulfillment Modes: Products are clearly labeled as either Instant (automated code delivery subject to supplier availability) or Manual (queued for supplier fulfillment and reconciled automatically). Processing times are not guaranteed.",
+  "2. Privacy & Supplier Disclosure: Purchasing requires an active Telegram @username, which is passed to our authorized supplier strictly to fulfill your order. Never share passwords or private account credentials.",
+  "3. Telegram Stars Payments: Purchases are settled strictly in Telegram Stars (XTR). Supplier wallets and balances remain private operator infrastructure.",
+  "4. Refunds, Uncertain Orders & Support: If an order cannot be fulfilled or you encounter a verified delivery issue, contact /paysupport or request a refund from Order History. Uncertain orders are reconciled against supplier status before any retry or refund decision.",
+  "5. Acceptable Use: TindioVault strictly prohibits stolen accounts, illicit credentials, or unauthorized shared subscriptions. Only verified, authorized digital goods are sold."
 ].join("\n\n");
 
 export interface SeedResult {
@@ -24,18 +27,25 @@ export interface SeedResult {
   authorizedCount: number;
 }
 
-export async function seedDatabase(prisma: PrismaClient = getPrisma()): Promise<SeedResult> {
+/**
+ * Seeds business settings and initial SUPER_ADMIN without creating demo products
+ * or resetting existing operator passwords.
+ */
+export async function seedProductionBaseline(prisma: PrismaClient = getPrisma()) {
   const adminEmail = process.env.ADMIN_SEED_EMAIL ?? "admin@tindiovault.local";
   const adminPassword = process.env.ADMIN_SEED_PASSWORD ?? "ChangeMe!DevOnly123";
 
   await prisma.businessSetting.upsert({
     where: { id: "default" },
-    update: {},
+    update: {
+      termsVersion: CURRENT_TERMS_VERSION,
+      termsText: DEFAULT_TERMS_TEXT
+    },
     create: {
       id: "default",
       brandName: process.env.APP_BRAND_NAME ?? "TindioVault",
       supportHandle: process.env.APP_SUPPORT_HANDLE ?? "@TindioVaultSupport",
-      termsVersion: "2026-12-01",
+      termsVersion: CURRENT_TERMS_VERSION,
       termsText: DEFAULT_TERMS_TEXT,
       xtrUsdPayoutRate: Number(process.env.DEFAULT_XTR_USD_PAYOUT_RATE ?? "0.013"),
       supplierFxToUsd: Number(process.env.DEFAULT_SUPPLIER_FX_TO_USD ?? "1.0"),
@@ -51,6 +61,7 @@ export async function seedDatabase(prisma: PrismaClient = getPrisma()): Promise<
     }
   });
 
+  // Never reset passwordHash if admin already exists
   await prisma.adminUser.upsert({
     where: { email: adminEmail },
     update: {},
@@ -63,8 +74,21 @@ export async function seedDatabase(prisma: PrismaClient = getPrisma()): Promise<
     }
   });
 
-  // Non-privileged support & analyst demo accounts in non-production environments only
+  return { adminEmail };
+}
+
+export async function seedDatabase(
+  prisma: PrismaClient = getPrisma(),
+  options: { includeDemoProducts?: boolean } = {}
+): Promise<SeedResult> {
+  const { adminEmail } = await seedProductionBaseline(prisma);
+
+  const includeDemo =
+    options.includeDemoProducts ??
+    (process.env.NODE_ENV !== "production" && process.env.SEED_DEMO_PRODUCTS !== "false");
+
   if (process.env.NODE_ENV !== "production") {
+    const adminPassword = process.env.ADMIN_SEED_PASSWORD ?? "ChangeMe!DevOnly123";
     const devSeedPasswordHash = hashAdminPassword(
       createHash("sha256").update(adminPassword + ":support").digest("hex").slice(0, 16) + "!"
     );
@@ -79,6 +103,10 @@ export async function seedDatabase(prisma: PrismaClient = getPrisma()): Promise<
         isActive: true
       }
     });
+  }
+
+  if (!includeDemo) {
+    return { adminEmail, categoriesCount: 0, productsCount: 0, authorizedCount: 0 };
   }
 
   const categories = [
@@ -131,11 +159,13 @@ export async function seedDatabase(prisma: PrismaClient = getPrisma()): Promise<
       slug: "jetbrains-all-products-1m",
       shortDescription: "Official 30-day activation voucher for JetBrains desktop IDEs.",
       description:
-        "Instant digital activation code redeemable on your personal JetBrains account. Valid worldwide with 30-day replacement warranty.",
+        "Digital activation code redeemable on your personal JetBrains account. Valid worldwide with 30-day replacement warranty.",
       deliveryInstructions: "Redeem at account.jetbrains.com/voucher within 7 days of delivery.",
       warrantyTerms: "30-day warranty against invalid or already-redeemed voucher codes.",
       supplierCostDecimal: 8.5,
       supplierStock: 42,
+      supplierStockUnlimited: false,
+      deliveryMode: "INSTANT" as const,
       sellingPriceXtr: 900,
       markupType: "PERCENTAGE" as const,
       markupPercentage: 37.65,
@@ -158,6 +188,8 @@ export async function seedDatabase(prisma: PrismaClient = getPrisma()): Promise<
       warrantyTerms: "Full 90-day replacement guarantee via TindioVault /paysupport.",
       supplierCostDecimal: 6.2,
       supplierStock: 28,
+      supplierStockUnlimited: false,
+      deliveryMode: "INSTANT" as const,
       sellingPriceXtr: 660,
       markupType: "PERCENTAGE" as const,
       markupPercentage: 38.39,
@@ -180,6 +212,8 @@ export async function seedDatabase(prisma: PrismaClient = getPrisma()): Promise<
       warrantyTerms: "30-day guarantee on unused license activation.",
       supplierCostDecimal: 5.0,
       supplierStock: 16,
+      supplierStockUnlimited: false,
+      deliveryMode: "INSTANT" as const,
       sellingPriceXtr: 540,
       markupType: "HYBRID" as const,
       markupPercentage: 30,
@@ -195,13 +229,15 @@ export async function seedDatabase(prisma: PrismaClient = getPrisma()): Promise<
       categorySlug: "gift-vouchers",
       title: "Cloud Sandbox $10 Starter Voucher",
       slug: "cloud-sandbox-10-voucher",
-      shortDescription: "Instant $10 developer sandbox credit code.",
+      shortDescription: "Prepaid $10 developer sandbox credit code.",
       description:
         "Prepaid digital voucher adding $10 compute credit to eligible developer accounts.",
       deliveryInstructions: "Enter promo voucher in Billing > Credits.",
       warrantyTerms: "Guaranteed valid on issuance.",
       supplierCostDecimal: 7.4,
       supplierStock: 0,
+      supplierStockUnlimited: false,
+      deliveryMode: "INSTANT" as const,
       sellingPriceXtr: 780,
       markupType: "FIXED_XTR" as const,
       markupPercentage: 0,
@@ -224,6 +260,8 @@ export async function seedDatabase(prisma: PrismaClient = getPrisma()): Promise<
       warrantyTerms: null,
       supplierCostDecimal: 4.0,
       supplierStock: 50,
+      supplierStockUnlimited: false,
+      deliveryMode: "INSTANT" as const,
       sellingPriceXtr: 450,
       markupType: "PERCENTAGE" as const,
       markupPercentage: 45,
@@ -243,10 +281,14 @@ export async function seedDatabase(prisma: PrismaClient = getPrisma()): Promise<
 
     await prisma.product.upsert({
       where: { supplierProductId: p.supplierProductId },
-      update: {},
+      update: {
+        supplierSource: "mock",
+        deliveryMode: p.deliveryMode
+      },
       create: {
         sku: p.sku,
         supplierProductId: p.supplierProductId,
+        supplierSource: "mock",
         categoryId,
         title: p.title,
         slug: p.slug,
@@ -257,6 +299,9 @@ export async function seedDatabase(prisma: PrismaClient = getPrisma()): Promise<
         supplierCostDecimal: p.supplierCostDecimal,
         supplierCurrency: "USD",
         supplierStock: p.supplierStock,
+        supplierStockUnlimited: p.supplierStockUnlimited,
+        deliveryMode: p.deliveryMode,
+        supplierDeleted: false,
         sellingPriceXtr: p.sellingPriceXtr,
         markupType: p.markupType,
         markupPercentage: p.markupPercentage,

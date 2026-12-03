@@ -11,7 +11,10 @@ export interface SupplierProductDTO {
   supplierCostDecimal: number;
   supplierCurrency: string;
   stock: number;
+  stockUnlimited?: boolean;
+  deliveryMode?: "INSTANT" | "MANUAL" | "UNKNOWN";
   resaleAuthorizedBySupplierDocs?: boolean;
+  authorizationNoteHint?: string;
 }
 
 export interface SupplierBalanceDTO {
@@ -26,12 +29,13 @@ export interface SupplierCreateOrderInput {
   supplierProductId: string;
   quantity: number;
   expectedMaxUnitCostUsd: number;
+  buyerInfo?: string;
 }
 
 export type SupplierCreateOrderResult =
   | {
       outcome: "FULFILLED";
-      supplierOrderId: string;
+      supplierOrderId: string | null;
       deliveryPayload: Record<string, unknown>;
       deliverySummary: string;
       unitCostDecimal: number;
@@ -39,6 +43,7 @@ export type SupplierCreateOrderResult =
   | {
       outcome: "PROCESSING";
       supplierOrderId: string;
+      unitCostDecimal?: number;
     }
   | {
       outcome: "DEFINITIVE_FAILURE";
@@ -83,6 +88,7 @@ export interface SupplierAdapter {
   getProductStock(supplierProductId: string): Promise<{
     supplierProductId: string;
     stock: number;
+    stockUnlimited?: boolean;
     available: boolean;
   }>;
   createOrder(input: SupplierCreateOrderInput): Promise<SupplierCreateOrderResult>;
@@ -90,6 +96,10 @@ export interface SupplierAdapter {
     supplierOrderId?: string;
     idempotencyKey: string;
   }): Promise<SupplierOrderStatusResult>;
-  verifyWebhookSignature(rawBody: string, signatureHeader: string | null): boolean;
+  verifyWebhookSignature(
+    rawBody: string,
+    signatureHeader: string | null,
+    timestampHeader?: string | null
+  ): boolean;
   getHealth(): SupplierAdapterHealth;
 }

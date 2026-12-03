@@ -17,6 +17,13 @@ if (isEntry) {
     process.exit(0);
   }
 
+  if (env.BOT_MODE !== "polling") {
+    console.log(
+      `BOT_MODE=${env.BOT_MODE}; bot polling process exiting so Telegram webhook handler receives updates exclusively.`
+    );
+    process.exit(0);
+  }
+
   const bot = createTelegramBot();
   const prisma = getPrisma();
 
@@ -43,7 +50,7 @@ if (isEntry) {
     .start({
       onStart: (botInfo) => {
         console.log(
-          `TindioVault bot @${botInfo.username} started in ${env.BOT_MODE} mode (livePayments=${env.ENABLE_LIVE_PAYMENTS})`
+          `TindioVault bot @${botInfo.username} started in polling mode (livePayments=${env.ENABLE_LIVE_PAYMENTS})`
         );
       }
     })

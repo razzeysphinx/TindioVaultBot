@@ -2,7 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   createSupplierAdapter,
   getDashboardAnalytics,
-  getEnv
+  getEnv,
+  isLivePaymentsEnabled
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
 import { requireAdminSession } from "@/lib/server-auth";
@@ -16,7 +17,7 @@ export async function GET(req: NextRequest) {
   const adapter = createSupplierAdapter();
   const days = Number(req.nextUrl.searchParams.get("days") ?? "30") || 30;
 
-  const [analytics, recentOrders, settings] = await Promise.all([
+  const [analytics, recentOrders, settings, liveReady] = await Promise.all([
     getDashboardAnalytics(prisma, { periodDays: days }),
     prisma.order.findMany({
       orderBy: { createdAt: "desc" },
@@ -26,7 +27,8 @@ export async function GET(req: NextRequest) {
         items: true
       }
     }),
-    prisma.businessSetting.findUnique({ where: { id: "default" } })
+    prisma.businessSetting.findUnique({ where: { id: "default" } }),
+    isLivePaymentsEnabled(prisma)
   ]);
 
   return NextResponse.json({
@@ -35,12 +37,15 @@ export async function GET(req: NextRequest) {
     recentOrders,
     supplierHealth: adapter.getHealth(),
     safetyPosture: {
+      livePaymentsReady: liveReady,
       livePaymentsEnabled: Boolean(env.ENABLE_LIVE_PAYMENTS && settings?.livePaymentsEnabled),
       liveSupplierPurchasesEnabled: Boolean(
         env.ENABLE_LIVE_SUPPLIER_PURCHASES && settings?.liveSupplierPurchasesEnabled
       ),
       adapterMode: env.SUPPLIER_ADAPTER_MODE,
-      docsVerified: env.SUPPLIER_API_DOCS_VERIFIED
+      docsVerified: env.SUPPLIER_API_DOCS_VERIFIED,
+      contractConfirmed: env.SUPPLIER_LIVE_CONTRACT_CONFIRMED,
+      currency: env.SUPPLIER_CURRENCY || "UNCONFIRMED"
     }
   });
 }

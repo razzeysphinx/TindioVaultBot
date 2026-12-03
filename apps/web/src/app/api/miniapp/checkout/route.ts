@@ -31,9 +31,16 @@ export async function POST(req: NextRequest) {
 
   const prisma = getPrisma();
   const env = getEnv();
+  const settings = await prisma.businessSetting.findUnique({
+    where: { id: "default" },
+    select: { termsVersion: true }
+  });
 
-  if (!auth.user.acceptedTermsAt) {
-    return jsonError(400, "TERMS_NOT_ACCEPTED", "Accept Terms & Conditions before checkout");
+  if (
+    !auth.user.acceptedTermsAt ||
+    (settings?.termsVersion && auth.user.acceptedTermsVersion !== settings.termsVersion)
+  ) {
+    return jsonError(400, "TERMS_NOT_ACCEPTED", "Accept current Terms & Conditions before checkout");
   }
 
   try {
@@ -56,7 +63,10 @@ export async function POST(req: NextRequest) {
     if (!livePayments) {
       return NextResponse.json({
         ok: true,
-        paymentMode: env.NODE_ENV !== "production" ? "dev_preview" : "disabled",
+        paymentMode:
+          env.NODE_ENV !== "production" && env.SUPPLIER_ADAPTER_MODE === "mock"
+            ? "dev_preview"
+            : "disabled",
         invoiceUrl: null,
         message:
           "Live Telegram Stars payments are currently disabled until integration tests pass and owner activates live mode.",
@@ -70,7 +80,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Create Telegram Stars invoice link via Bot API createInvoiceLink
+    // Telegram Stars invoice requires exactly one combined price line
     const title =
       order.items.length === 1
         ? order.items[0]!.productTitleSnapshot.slice(0, 32)
@@ -78,6 +88,7 @@ export async function POST(req: NextRequest) {
 
     const tgRes = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/createInvoiceLink`, {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         title,
@@ -85,10 +96,7 @@ export async function POST(req: NextRequest) {
         payload: order.invoicePayload,
         provider_token: "",
         currency: "XTR",
-        prices: order.items.map((i) => ({
-          label: `${i.productTitleSnapshot.slice(0, 22)} x${i.quantity}`,
-          amount: i.lineTotalXtr
-        }))
+        prices: [{ label: "TindioVault Order", amount: order.totalXtr }]
       }),
       signal: AbortSignal.timeout(8000)
     });

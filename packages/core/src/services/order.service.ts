@@ -1,7 +1,9 @@
-import { randomBytes } from "node:crypto";
-import type { OrderSource, PrismaClient } from "@tindiovault/db";
+import { createHash, randomBytes } from "node:crypto";
+import { Prisma, type DeliveryMode, type OrderSource, type PrismaClient } from "@tindiovault/db";
+import { getEnv } from "../config/env.js";
 import { roundMoney } from "../pricing/pricing-engine.js";
 import { recordAuditLog } from "./audit.service.js";
+import { hasStock } from "./inventory-policy.js";
 
 export interface TelegramProfileInput {
   telegramId: string;
@@ -33,10 +35,21 @@ export async function upsertTelegramUser(
   });
 }
 
-export async function acceptUserTerms(prisma: PrismaClient, userId: string) {
+export async function acceptUserTerms(
+  prisma: PrismaClient,
+  userId: string,
+  termsVersion?: string
+) {
+  const settings = await prisma.businessSetting.findUnique({
+    where: { id: "default" },
+    select: { termsVersion: true }
+  });
   return prisma.user.update({
     where: { id: userId },
-    data: { acceptedTermsAt: new Date() }
+    data: {
+      acceptedTermsAt: new Date(),
+      acceptedTermsVersion: termsVersion ?? settings?.termsVersion ?? "2026-12-02"
+    }
   });
 }
 
@@ -59,6 +72,10 @@ function generateOrderNumber(): string {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
   const rand = randomBytes(3).toString("hex").toUpperCase();
   return `TV-${datePart}-${rand}`;
+}
+
+function canonicalItems(entries: Array<[string, number]>): string {
+  return JSON.stringify([...entries].sort(([a], [b]) => a.localeCompare(b)));
 }
 
 export async function createCheckoutOrder(
@@ -84,132 +101,252 @@ export async function createCheckoutOrder(
     mergedQty.set(item.productId, (mergedQty.get(item.productId) ?? 0) + item.quantity);
   }
 
-  const idemKey = input.idempotencyKey ?? `chk-${randomBytes(16).toString("hex")}`;
+  const env = getEnv();
+  if (
+    env.SUPPLIER_ADAPTER_MODE === "http" &&
+    (mergedQty.size !== 1 || Array.from(mergedQty.values())[0] !== 1)
+  ) {
+    throw new CheckoutValidationError(
+      "SINGLE_ITEM_ONLY",
+      "Please buy one item per order during the initial release"
+    );
+  }
+  if ([...mergedQty.values()].some((q) => q > 20)) {
+    throw new CheckoutValidationError(
+      "INVALID_QUANTITY",
+      "Combined quantity exceeds the allowed limit"
+    );
+  }
 
-  return prisma.$transaction(async (tx) => {
-    const existingByIdem = await tx.order.findUnique({
-      where: { idempotencyKey: idemKey },
-      include: { items: true }
-    });
-    if (existingByIdem) {
-      return existingByIdem;
-    }
+  const requestKey = input.idempotencyKey ?? randomBytes(16).toString("hex");
+  const idemKey =
+    "chk-" +
+    createHash("sha256").update(JSON.stringify([input.userId, requestKey])).digest("hex");
+  const requestFingerprint = canonicalItems([...mergedQty.entries()]);
 
-    const user = await tx.user.findUnique({ where: { id: input.userId } });
-    if (!user) {
-      throw new CheckoutValidationError("USER_NOT_FOUND", "Customer account not found");
-    }
-    if (user.isBlocked) {
-      throw new CheckoutValidationError(
-        "USER_BLOCKED",
-        user.blockReason ?? "Customer account is suspended"
-      );
-    }
-
-    const settings = await tx.businessSetting.findUnique({ where: { id: "default" } });
-    const xtrRate = Number(settings?.xtrUsdPayoutRate ?? 0.013);
-    const fxToUsd = Number(settings?.supplierFxToUsd ?? 1.0);
-
-    const productIds = Array.from(mergedQty.keys());
-    const products = await tx.product.findMany({
-      where: { id: { in: productIds } },
-      include: { category: true }
-    });
-    const productMap = new Map(products.map((p) => [p.id, p]));
-
-    let totalXtr = 0;
-    let estimatedSupplierCostUsd = 0;
-
-    const orderItemsData: Array<{
-      productId: string;
-      productTitleSnapshot: string;
-      skuSnapshot: string;
-      quantity: number;
-      unitPriceXtr: number;
-      unitSupplierCostUsd: number;
-      lineTotalXtr: number;
-    }> = [];
-
-    for (const [productId, quantity] of mergedQty.entries()) {
-      const product = productMap.get(productId);
-      if (!product) {
-        throw new CheckoutValidationError("PRODUCT_NOT_FOUND", "Product not found");
-      }
-      if (!product.resaleAuthorized || !product.isActive || !product.category.isActive) {
-        throw new CheckoutValidationError(
-          "PRODUCT_UNAUTHORIZED",
-          `Product ${product.title} does not have active resale authorization`
-        );
-      }
-      if (product.supplierStock < quantity) {
-        throw new CheckoutValidationError(
-          "OUT_OF_STOCK",
-          `Insufficient stock for ${product.title} (${product.supplierStock} available)`
-        );
-      }
-      if (product.sellingPriceXtr < 1) {
-        throw new CheckoutValidationError("INVALID_PRICE", "Product price must be >= 1 XTR");
-      }
-
-      const lineTotalXtr = product.sellingPriceXtr * quantity;
-      const unitSupplierCostUsd = roundMoney(Number(product.supplierCostDecimal) * fxToUsd, 4);
-
-      totalXtr += lineTotalXtr;
-      estimatedSupplierCostUsd += roundMoney(unitSupplierCostUsd * quantity, 4);
-
-      orderItemsData.push({
-        productId: product.id,
-        productTitleSnapshot: product.title,
-        skuSnapshot: product.sku,
-        quantity,
-        unitPriceXtr: product.sellingPriceXtr,
-        unitSupplierCostUsd,
-        lineTotalXtr
+  const runCreate = () =>
+    prisma.$transaction(async (tx) => {
+      const existingByIdem = await tx.order.findUnique({
+        where: { idempotencyKey: idemKey },
+        include: { items: true, user: true }
       });
-    }
-
-    const estimatedGrossUsd = roundMoney(totalXtr * xtrRate, 4);
-    const estimatedProfitUsd = roundMoney(estimatedGrossUsd - estimatedSupplierCostUsd, 4);
-    const invoicePayload = `tv_inv_${randomBytes(12).toString("hex")}`;
-
-    const order = await tx.order.create({
-      data: {
-        orderNumber: generateOrderNumber(),
-        userId: user.id,
-        status: "AWAITING_PAYMENT",
-        source: input.source,
-        totalXtr,
-        xtrUsdPayoutRate: xtrRate,
-        estimatedGrossUsd,
-        estimatedSupplierCostUsd: roundMoney(estimatedSupplierCostUsd, 4),
-        estimatedProfitUsd,
-        invoicePayload,
-        idempotencyKey: idemKey,
-        items: {
-          create: orderItemsData
+      if (existingByIdem) {
+        const existingFingerprint = canonicalItems(
+          existingByIdem.items.map((i) => [i.productId, i.quantity])
+        );
+        if (
+          existingByIdem.userId !== input.userId ||
+          existingByIdem.source !== input.source ||
+          existingFingerprint !== requestFingerprint
+        ) {
+          throw new CheckoutValidationError(
+            "IDEMPOTENCY_CONFLICT",
+            "Checkout request does not match existing order"
+          );
         }
-      },
-      include: {
-        items: true,
-        user: true
+        return existingByIdem;
       }
+
+      const user = await tx.user.findUnique({ where: { id: input.userId } });
+      if (!user) {
+        throw new CheckoutValidationError("USER_NOT_FOUND", "Customer account not found");
+      }
+      if (user.isBlocked) {
+        throw new CheckoutValidationError(
+          "USER_BLOCKED",
+          user.blockReason ?? "Customer account is suspended"
+        );
+      }
+      if (env.SUPPLIER_ADAPTER_MODE === "http" && !user.username?.trim()) {
+        throw new CheckoutValidationError(
+          "USERNAME_REQUIRED",
+          "A Telegram @username is required for live supplier delivery"
+        );
+      }
+
+      const settings = await tx.businessSetting.findUnique({ where: { id: "default" } });
+      const xtrRate = Number(settings?.xtrUsdPayoutRate ?? 0.013);
+      const fxToUsd = Number(settings?.supplierFxToUsd ?? 1.0);
+      if (env.SUPPLIER_ADAPTER_MODE === "http" && fxToUsd !== 1) {
+        throw new CheckoutValidationError(
+          "CURRENCY_NOT_CONFIRMED",
+          "Live mode requires verified USD supplier currency"
+        );
+      }
+
+      const productIds = Array.from(mergedQty.keys());
+      const products = await tx.product.findMany({
+        where: { id: { in: productIds } },
+        include: { category: true }
+      });
+      const productMap = new Map(products.map((p) => [p.id, p]));
+
+      const now = new Date();
+      // Expire stale unpaid invoices older than expiry window
+      await tx.order.updateMany({
+        where: {
+          status: "AWAITING_PAYMENT",
+          expiresAt: { lt: now }
+        },
+        data: { status: "EXPIRED" }
+      });
+
+      let totalXtr = 0;
+      let estimatedSupplierCostUsd = 0;
+
+      const orderItemsData: Array<{
+        productId: string;
+        productTitleSnapshot: string;
+        skuSnapshot: string;
+        deliveryModeSnapshot: DeliveryMode;
+        quantity: number;
+        unitPriceXtr: number;
+        unitSupplierCostUsd: number;
+        lineTotalXtr: number;
+      }> = [];
+
+      for (const [productId, quantity] of mergedQty.entries()) {
+        const product = productMap.get(productId);
+        if (!product) {
+          throw new CheckoutValidationError("PRODUCT_NOT_FOUND", "Product not found");
+        }
+        if (
+          !product.resaleAuthorized ||
+          !product.isActive ||
+          product.supplierDeleted ||
+          product.supplierSource !== env.SUPPLIER_ADAPTER_MODE ||
+          product.deliveryMode === "UNKNOWN" ||
+          !product.category.isActive
+        ) {
+          throw new CheckoutValidationError(
+            "PRODUCT_UNAUTHORIZED",
+            `Product ${product.title} does not have active resale authorization`
+          );
+        }
+        if (env.SUPPLIER_ADAPTER_MODE === "http" && product.supplierCurrency !== "USD") {
+          throw new CheckoutValidationError(
+            "CURRENCY_MISMATCH",
+            `Product ${product.title} supplier currency is not confirmed USD`
+          );
+        }
+
+        // Check active non-expired invoice reservations for finite-stock SKUs
+        if (!product.supplierStockUnlimited) {
+          const activeReserved = await tx.orderItem.aggregate({
+            where: {
+              productId: product.id,
+              order: {
+                status: "AWAITING_PAYMENT",
+                OR: [{ expiresAt: null }, { expiresAt: { gt: now } }]
+              }
+            },
+            _sum: { quantity: true }
+          });
+          const reservedQty = activeReserved._sum.quantity ?? 0;
+          const effectiveRemaining = Math.max(0, product.supplierStock - reservedQty);
+          if (!hasStock({ ...product, supplierStock: effectiveRemaining }, quantity)) {
+            throw new CheckoutValidationError(
+              "OUT_OF_STOCK",
+              `Insufficient available stock for ${product.title}`
+            );
+          }
+        }
+
+        if (product.sellingPriceXtr < 1) {
+          throw new CheckoutValidationError("INVALID_PRICE", "Product price must be >= 1 XTR");
+        }
+
+        const lineTotalXtr = product.sellingPriceXtr * quantity;
+        const unitSupplierCostUsd = roundMoney(Number(product.supplierCostDecimal) * fxToUsd, 4);
+
+        totalXtr += lineTotalXtr;
+        estimatedSupplierCostUsd += roundMoney(unitSupplierCostUsd * quantity, 4);
+
+        orderItemsData.push({
+          productId: product.id,
+          productTitleSnapshot: product.title,
+          skuSnapshot: product.sku,
+          deliveryModeSnapshot: product.deliveryMode,
+          quantity,
+          unitPriceXtr: product.sellingPriceXtr,
+          unitSupplierCostUsd,
+          lineTotalXtr
+        });
+      }
+
+      const estimatedGrossUsd = roundMoney(totalXtr * xtrRate, 4);
+      const estimatedProfitUsd = roundMoney(estimatedGrossUsd - estimatedSupplierCostUsd, 4);
+      const invoicePayload = `tv_inv_${randomBytes(12).toString("hex")}`;
+      const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+      const order = await tx.order.create({
+        data: {
+          orderNumber: generateOrderNumber(),
+          userId: user.id,
+          status: "AWAITING_PAYMENT",
+          source: input.source,
+          totalXtr,
+          xtrUsdPayoutRate: xtrRate,
+          estimatedGrossUsd,
+          estimatedSupplierCostUsd: roundMoney(estimatedSupplierCostUsd, 4),
+          estimatedProfitUsd,
+          invoicePayload,
+          idempotencyKey: idemKey,
+          acceptedTermsVersion: user.acceptedTermsVersion ?? settings?.termsVersion ?? null,
+          expiresAt,
+          items: {
+            create: orderItemsData
+          }
+        },
+        include: {
+          items: true,
+          user: true
+        }
+      });
+
+      await recordAuditLog(tx, {
+        actorType: input.source === "BOT" ? "BOT" : "SYSTEM",
+        actorId: user.id,
+        action: "CHECKOUT_ORDER_CREATED",
+        targetType: "Order",
+        targetId: order.id,
+        details: {
+          orderNumber: order.orderNumber,
+          totalXtr: order.totalXtr,
+          itemCount: orderItemsData.length
+        }
+      });
+
+      return order;
     });
 
-    await recordAuditLog(tx, {
-      actorType: input.source === "BOT" ? "BOT" : "SYSTEM",
-      actorId: user.id,
-      action: "CHECKOUT_ORDER_CREATED",
-      targetType: "Order",
-      targetId: order.id,
-      details: {
-        orderNumber: order.orderNumber,
-        totalXtr: order.totalXtr,
-        itemCount: orderItemsData.length
+  try {
+    return await runCreate();
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+      const winner = await prisma.order.findUnique({
+        where: { idempotencyKey: idemKey },
+        include: { items: true, user: true }
+      });
+      if (winner) {
+        const winnerFingerprint = canonicalItems(
+          winner.items.map((i) => [i.productId, i.quantity])
+        );
+        if (
+          winner.userId !== input.userId ||
+          winner.source !== input.source ||
+          winnerFingerprint !== requestFingerprint
+        ) {
+          throw new CheckoutValidationError(
+            "IDEMPOTENCY_CONFLICT",
+            "Checkout request does not match existing order"
+          );
+        }
+        return winner;
       }
-    });
-
-    return order;
-  });
+    }
+    throw err;
+  }
 }
 
 export async function listUserOrders(prisma: PrismaClient, userId: string, limit = 20) {

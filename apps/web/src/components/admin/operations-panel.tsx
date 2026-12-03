@@ -16,19 +16,36 @@ interface AdminOrderRow {
   source: string;
   totalXtr: number;
   estimatedProfitUsd: string;
+  realizedSupplierCostUsd: string | null;
   realizedProfitUsd: string | null;
   requiresManualReview: boolean;
   failureReason: string | null;
   supplierOrderId: string | null;
   createdAt: string;
   user: { telegramId: string; username: string | null };
+  items: Array<{
+    id: string;
+    productTitleSnapshot: string;
+    deliveryModeSnapshot?: "INSTANT" | "MANUAL" | "UNKNOWN";
+    quantity: number;
+  }>;
   supplierAttempts: Array<{
     id: string;
     attemptNumber: number;
     status: string;
+    supplierOrderId: string | null;
+    acceptedCostUsd: string | null;
     errorCode: string | null;
     errorMessage: string | null;
   }>;
+}
+
+interface DuplicateReviewRow {
+  telegramChargeId: string;
+  orderId: string;
+  telegramId: string;
+  amountXtr: number;
+  createdAt: string;
 }
 
 interface AdminTxRow {
@@ -45,6 +62,7 @@ interface AdminRefundRow {
   status: string;
   requestedXtr: number;
   reason: string;
+  externalRefundError?: string | null;
   createdAt: string;
   order: { orderNumber: string; status: string };
   user: { telegramId: string; username: string | null };
@@ -86,6 +104,7 @@ export function OperationsPanel({
   onFeedback: (type: "success" | "error", text: string) => void;
 }) {
   const [orders, setOrders] = React.useState<AdminOrderRow[]>([]);
+  const [duplicateReviews, setDuplicateReviews] = React.useState<DuplicateReviewRow[]>([]);
   const [statusFilter, setStatusFilter] = React.useState("ALL");
   const [inspectOrder, setInspectOrder] = React.useState<AdminOrderRow | null>(null);
   const [reviewNote, setReviewNote] = React.useState("");
@@ -104,8 +123,12 @@ export function OperationsPanel({
             ? "reviewOnly=true"
             : `status=${encodeURIComponent(statusFilter)}`;
         const res = await fetch(`/api/admin/orders?${qs}`);
-        const json = (await res.json()) as { orders?: AdminOrderRow[] };
+        const json = (await res.json()) as {
+          orders?: AdminOrderRow[];
+          duplicateReviews?: DuplicateReviewRow[];
+        };
         if (json.orders) setOrders(json.orders);
+        if (json.duplicateReviews) setDuplicateReviews(json.duplicateReviews);
       } else if (mode === "transactions") {
         const res = await fetch("/api/admin/transactions");
         const json = (await res.json()) as { transactions?: AdminTxRow[] };
@@ -221,6 +244,29 @@ export function OperationsPanel({
   if (mode === "orders") {
     return (
       <div className="space-y-4">
+        {duplicateReviews.length > 0 && (
+          <Card>
+            <CardHeader>
+              <h2 className="text-sm font-semibold text-danger">
+                Duplicate Telegram Payment Reviews ({duplicateReviews.length})
+              </h2>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {duplicateReviews.map((d) => (
+                <div
+                  key={d.telegramChargeId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-danger-bg px-3 py-2 text-danger"
+                >
+                  <span className="font-mono">
+                    Charge {d.telegramChargeId} · Order {d.orderId} · TG {d.telegramId}
+                  </span>
+                  <span className="font-mono font-semibold">{formatXtr(d.amountXtr)}</span>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        )}
+
         <Card>
           <CardHeader className="flex-wrap">
             <div>
@@ -228,7 +274,7 @@ export function OperationsPanel({
                 Orders & Failed / Uncertain Review
               </h2>
               <p className="text-xs text-ink-muted">
-                Reconcile uncertain supplier attempts safely without duplicate purchases.
+                Reconcile uncertain or manual-pending supplier attempts safely without blind retries.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -239,6 +285,7 @@ export function OperationsPanel({
               >
                 <option value="ALL">All Orders</option>
                 <option value="REVIEW">Requires Manual Review</option>
+                <option value="SUPPLIER_PROCESSING">Manual / Processing</option>
                 <option value="UNCERTAIN">Uncertain Only</option>
                 <option value="FAILED">Failed Only</option>
                 <option value="FULFILLED">Fulfilled</option>
@@ -251,14 +298,15 @@ export function OperationsPanel({
           </CardHeader>
           <CardContent className="p-0">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[740px] text-left text-xs">
+              <table className="w-full min-w-[820px] text-left text-xs">
                 <thead className="border-b border-hairline bg-subtle font-mono uppercase text-ink-secondary">
                   <tr>
                     <th className="px-4 py-3">Order</th>
-                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Delivery Mode</th>
+                    <th className="px-4 py-3">Supplier Ref</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Amount</th>
-                    <th className="px-4 py-3">Profit (USD)</th>
+                    <th className="px-4 py-3">Actual Cost</th>
                     <th className="px-4 py-3 text-right">Review</th>
                   </tr>
                 </thead>
@@ -267,11 +315,17 @@ export function OperationsPanel({
                     <tr key={o.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3">
                         <p className="font-mono font-semibold text-ink">{o.orderNumber}</p>
-                        <p className="text-[11px] text-ink-muted">{o.source}</p>
+                        <p className="text-[11px] text-ink-muted">
+                          {o.source} · TG {o.user.telegramId}
+                        </p>
                       </td>
-                      <td className="px-4 py-3 font-mono text-ink-secondary">
-                        {o.user.telegramId}
-                        {o.user.username ? ` (@${o.user.username})` : ""}
+                      <td className="px-4 py-3">
+                        <Badge variant="neutral">
+                          {o.items[0]?.deliveryModeSnapshot ?? "UNKNOWN"}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-[11px] text-ink-secondary">
+                        {o.supplierOrderId ?? "No supplier reference provided"}
                       </td>
                       <td className="px-4 py-3">
                         <Badge
@@ -290,7 +344,9 @@ export function OperationsPanel({
                         {formatXtr(o.totalXtr)}
                       </td>
                       <td className="px-4 py-3 font-mono tabular-nums text-ink-secondary">
-                        {formatUsd(o.realizedProfitUsd ?? o.estimatedProfitUsd)}
+                        {o.realizedSupplierCostUsd !== null
+                          ? formatUsd(o.realizedSupplierCostUsd)
+                          : "—"}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <Button size="sm" variant="outline" onClick={() => setInspectOrder(o)}>
@@ -313,6 +369,12 @@ export function OperationsPanel({
                   <span className="text-ink-secondary">Current Status</span>
                   <Badge variant="stars">{inspectOrder.status}</Badge>
                 </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-ink-secondary">Supplier Reference</span>
+                  <span className="font-mono text-ink">
+                    {inspectOrder.supplierOrderId ?? "No supplier reference provided"}
+                  </span>
+                </div>
                 {inspectOrder.failureReason && (
                   <div className="rounded-lg bg-danger-bg p-3 text-danger">
                     {inspectOrder.failureReason}
@@ -320,7 +382,7 @@ export function OperationsPanel({
                 )}
 
                 <div>
-                  <p className="mb-2 font-semibold text-ink">Supplier Attempts</p>
+                  <p className="mb-2 font-semibold text-ink">Supplier Attempts (No blind retry)</p>
                   {inspectOrder.supplierAttempts.length === 0 ? (
                     <p className="text-ink-muted">No supplier requests sent yet.</p>
                   ) : (
@@ -334,9 +396,12 @@ export function OperationsPanel({
                             <span>Attempt #{a.attemptNumber}</span>
                             <span>{a.status}</span>
                           </div>
-                          {a.errorMessage && (
-                            <p className="mt-1 text-danger">{a.errorMessage}</p>
+                          {a.acceptedCostUsd && (
+                            <p className="mt-0.5 font-mono text-ink-secondary">
+                              Accepted Cost: {formatUsd(a.acceptedCostUsd)}
+                            </p>
                           )}
+                          {a.errorMessage && <p className="mt-1 text-danger">{a.errorMessage}</p>}
                         </div>
                       ))}
                     </div>
@@ -448,7 +513,15 @@ export function OperationsPanel({
                 <div className="space-y-1 text-xs">
                   <div className="flex items-center gap-2">
                     <span className="font-mono font-semibold text-ink">{r.order.orderNumber}</span>
-                    <Badge variant={r.status === "PROCESSED" ? "verified" : "stars"}>
+                    <Badge
+                      variant={
+                        r.status === "PROCESSED"
+                          ? "verified"
+                          : r.status === "UNCERTAIN"
+                            ? "danger"
+                            : "stars"
+                      }
+                    >
                       {r.status}
                     </Badge>
                     <span className="font-mono font-semibold tabular-nums">
@@ -456,6 +529,9 @@ export function OperationsPanel({
                     </span>
                   </div>
                   <p className="text-ink-secondary">{r.reason}</p>
+                  {r.externalRefundError && (
+                    <p className="text-danger">{r.externalRefundError}</p>
+                  )}
                 </div>
                 {canRefund && r.status === "PENDING" && (
                   <div className="flex gap-2">
