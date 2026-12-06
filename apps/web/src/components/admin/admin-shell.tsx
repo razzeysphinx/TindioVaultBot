@@ -94,7 +94,7 @@ export function AdminShell({ initialAdmin }: { initialAdmin: AdminIdentity }) {
   const visibleNav = NAV_ITEMS.filter((item) => hasPerm(item.perm));
 
   return (
-    <div className="flex min-h-screen bg-canvas text-ink">
+    <div className="flex min-h-screen min-w-0 w-full bg-canvas text-ink">
       {/* Desktop Sidebar */}
       <aside className="hidden w-64 shrink-0 flex-col border-r border-hairline bg-surface lg:flex">
         <div className="flex items-center gap-2.5 border-b border-hairline px-5 py-4">
@@ -201,8 +201,8 @@ export function AdminShell({ initialAdmin }: { initialAdmin: AdminIdentity }) {
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-hairline bg-surface px-4 py-3 lg:px-8">
-          <div className="flex items-center gap-3">
+        <header className="sticky top-0 z-20 flex min-w-0 flex-wrap items-center justify-between gap-3 border-b border-hairline bg-surface px-4 py-3 lg:px-8">
+          <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               aria-label="Open navigation menu"
@@ -212,7 +212,7 @@ export function AdminShell({ initialAdmin }: { initialAdmin: AdminIdentity }) {
               <Menu className="h-5 w-5" />
             </button>
             <div>
-              <h1 className="text-base font-semibold tracking-tight text-ink sm:text-lg">
+              <h1 className="break-words text-base font-semibold tracking-tight text-ink sm:text-lg">
                 {visibleNav.find((n) => n.id === activeTab)?.label ?? "Admin Overview"}
               </h1>
             </div>
@@ -228,7 +228,7 @@ export function AdminShell({ initialAdmin }: { initialAdmin: AdminIdentity }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1360px] flex-1 space-y-5 p-4 sm:p-6 lg:p-8">
+        <main className="mx-auto w-full min-w-0 max-w-[1360px] flex-1 space-y-5 p-4 sm:p-6 lg:p-8">
           {banner && (
             <div
               role="status"
@@ -255,7 +255,7 @@ export function AdminShell({ initialAdmin }: { initialAdmin: AdminIdentity }) {
 
           {activeTab === "overview" &&
             (loading || !overview ? (
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <Skeleton className="h-28 w-full" />
                 <Skeleton className="h-28 w-full" />
                 <Skeleton className="h-28 w-full" />

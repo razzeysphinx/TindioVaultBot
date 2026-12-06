@@ -18,10 +18,10 @@ export function OverviewPanel({
   const maxXtr = Math.max(1, ...dailySeries.map((d) => d.grossXtr));
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       {/* Safety Posture Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-surface px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
           <Badge variant={data.safetyPosture.livePaymentsEnabled ? "verified" : "stars"}>
             Payments: {data.safetyPosture.livePaymentsEnabled ? "LIVE XTR" : "DISABLED (SAFE)"}
           </Badge>
@@ -55,14 +55,14 @@ export function OverviewPanel({
         alerts.lowStockCount > 0 ||
         (alerts.manualPendingCount ?? 0) > 0 ||
         (alerts.duplicatePaymentsCount ?? 0) > 0) && (
-        <div className="grid gap-3 md:grid-cols-3">
+        <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3">
           {alerts.reviewOrdersCount > 0 && (
             <button
               type="button"
               onClick={() => onNavigate("orders")}
-              className="flex items-center justify-between rounded-xl border border-rose-200 bg-danger-bg px-4 py-3 text-left text-xs font-semibold text-danger"
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-danger-bg px-4 py-3 text-left text-xs font-semibold text-danger"
             >
-              <span className="flex items-center gap-2">
+              <span className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
                 <ShieldAlert className="h-4 w-4" />
                 {alerts.reviewOrdersCount} order(s) need failed/uncertain review
               </span>
@@ -73,9 +73,9 @@ export function OverviewPanel({
             <button
               type="button"
               onClick={() => onNavigate("orders")}
-              className="flex items-center justify-between rounded-xl border border-amber-200 bg-stars-bg px-4 py-3 text-left text-xs font-semibold text-stars"
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-stars-bg px-4 py-3 text-left text-xs font-semibold text-stars"
             >
-              <span className="flex items-center gap-2">
+              <span className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
                 <AlertTriangle className="h-4 w-4" />
                 {alerts.manualPendingCount} manual fulfillment order(s) pending
               </span>
@@ -86,9 +86,9 @@ export function OverviewPanel({
             <button
               type="button"
               onClick={() => onNavigate("orders")}
-              className="flex items-center justify-between rounded-xl border border-rose-200 bg-danger-bg px-4 py-3 text-left text-xs font-semibold text-danger"
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-danger-bg px-4 py-3 text-left text-xs font-semibold text-danger"
             >
-              <span className="flex items-center gap-2">
+              <span className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
                 <ShieldAlert className="h-4 w-4" />
                 {alerts.duplicatePaymentsCount} duplicate payment review(s)
               </span>
@@ -99,9 +99,9 @@ export function OverviewPanel({
             <button
               type="button"
               onClick={() => onNavigate("refunds")}
-              className="flex items-center justify-between rounded-xl border border-amber-200 bg-stars-bg px-4 py-3 text-left text-xs font-semibold text-stars"
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-stars-bg px-4 py-3 text-left text-xs font-semibold text-stars"
             >
-              <span className="flex items-center gap-2">
+              <span className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
                 <AlertTriangle className="h-4 w-4" />
                 {alerts.pendingRefundsCount} pending refund request(s)
               </span>
@@ -112,9 +112,9 @@ export function OverviewPanel({
             <button
               type="button"
               onClick={() => onNavigate("catalog")}
-              className="flex items-center justify-between rounded-xl border border-amber-200 bg-stars-bg px-4 py-3 text-left text-xs font-semibold text-stars"
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-stars-bg px-4 py-3 text-left text-xs font-semibold text-stars"
             >
-              <span className="flex items-center gap-2">
+              <span className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
                 <Server className="h-4 w-4" />
                 {alerts.lowStockCount} active SKU(s) low on stock
               </span>
@@ -125,7 +125,7 @@ export function OverviewPanel({
       )}
 
       {/* KPI Strip */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           label="Gross Stars Collected"
           value={formatXtr(summary.grossXtr)}
@@ -158,8 +158,8 @@ export function OverviewPanel({
       </div>
 
       {/* Chart & Profitability Waterfall */}
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
+      <div className="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-3">
+        <Card className="min-w-0 lg:col-span-2">
           <CardHeader>
             <div>
               <h2 className="text-sm font-semibold text-ink">Revenue & Profit Trend</h2>
@@ -217,7 +217,7 @@ export function OverviewPanel({
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
             <div>
               <h2 className="text-sm font-semibold text-ink">Profitability Ledger</h2>
@@ -254,7 +254,7 @@ export function OverviewPanel({
               tone="muted"
             />
             <div className="border-t border-hairline pt-3">
-              <div className="flex items-center justify-between">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-ink">Net Operating Profit</span>
                 <span className="font-mono text-base font-semibold text-verified tabular-nums">
                   {formatUsd(summary.realizedProfitUsd)}
@@ -266,8 +266,8 @@ export function OverviewPanel({
       </div>
 
       {/* Top Products & Recent Orders */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
+      <div className="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card className="min-w-0">
           <CardHeader>
             <h2 className="text-sm font-semibold text-ink">Top Authorized Products</h2>
           </CardHeader>
@@ -280,9 +280,9 @@ export function OverviewPanel({
                   <div key={p.productId} className="flex items-center justify-between gap-3 py-2.5">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-ink">{p.title}</p>
-                      <p className="font-mono text-[11px] text-ink-muted">{p.sku}</p>
+                      <p className="font-mono text-[11px] text-ink-muted [overflow-wrap:anywhere]">{p.sku}</p>
                     </div>
-                    <div className="text-right font-mono text-xs tabular-nums">
+                    <div className="min-w-0 text-right font-mono text-xs tabular-nums [overflow-wrap:anywhere]">
                       <p className="font-semibold text-ink">{formatXtr(p.revenueXtr)}</p>
                       <p className="text-ink-muted">{p.unitsSold} sold</p>
                     </div>
@@ -293,7 +293,7 @@ export function OverviewPanel({
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
             <h2 className="text-sm font-semibold text-ink">Recent Orders</h2>
             <button
@@ -310,15 +310,15 @@ export function OverviewPanel({
             ) : (
               <div className="divide-y divide-hairline">
                 {data.recentOrders.map((o) => (
-                  <div key={o.id} className="flex items-center justify-between gap-2 py-2.5">
+                  <div key={o.id} className="flex min-w-0 flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0">
-                      <p className="font-mono text-xs font-semibold text-ink">{o.orderNumber}</p>
+                      <p className="font-mono text-xs font-semibold text-ink [overflow-wrap:anywhere]">{o.orderNumber}</p>
                       <p className="truncate text-[11px] text-ink-muted">
                         TG {o.user.telegramId}
                         {o.user.username ? ` (@${o.user.username})` : ""}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
                       <Badge
                         variant={
                           o.status === "FULFILLED"
@@ -359,14 +359,14 @@ function KpiCard({
   highlight?: "verified" | "danger";
 }) {
   return (
-    <Card>
+    <Card className="min-w-0">
       <CardContent className="p-5">
-        <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
-          <span>{label}</span>
-          <Icon className="h-4 w-4 text-ink-muted" />
+        <div className="flex min-w-0 items-start justify-between gap-2 text-xs font-medium text-ink-secondary">
+          <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+          <Icon className="h-4 w-4 shrink-0 text-ink-muted" />
         </div>
         <p
-          className={`mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums ${
+          className={`mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere] ${
             highlight === "verified"
               ? "text-verified"
               : highlight === "danger"
@@ -392,7 +392,7 @@ function LedgerRow({
   tone?: "muted" | "danger";
 }) {
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
       <span className="text-ink-secondary">{label}</span>
       <span
         className={`font-mono font-semibold tabular-nums ${
