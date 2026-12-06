@@ -87,3 +87,8 @@ Every data-driven screen in both Mini App and Admin Dashboard MUST implement all
 
 ## Phase 03 — Mini App session and navigation architecture
 - Phase 03: authenticate only after SDK readiness or explicit dev-only fallback. Storefront bootstrap is independent of orders/support. Use local loading/error/retry states, never fake zero counts, and preserve existing navigation labels. Session data remains in memory.
+
+## Phase 04 — Catalog and product discovery
+- Catalog uses visible search, category controls with `aria-pressed`, stock filter, sort, server-driven result count and Previous/Next. Changing filters resets page to 1. Preserve filters across tab changes; entering via a home category resets other filters. No stale rows under a new query. Errors retry the same request, and empty results provide recovery actions.
+- Product cards use title as the details action, visible XTR price, explicit delivery and inventory facts, one Add action and 44px touch targets. No unsupported logos, product imagery, artificial ratings or discounts.
+- Product detail prioritizes price, delivery type, stock, description, redemption and warranty. Never accept terms on the customer's behalf. Keep payment and supplier flags untouched.

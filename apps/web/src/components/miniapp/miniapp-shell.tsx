@@ -7,11 +7,9 @@ import {
   Copy,
   KeyRound,
   Minus,
-  Package,
   Plus,
   Receipt,
   RefreshCw,
-  Search,
   ShieldCheck,
   ShoppingCart,
   Star,
@@ -28,6 +26,9 @@ import { cn, formatXtr } from "@/lib/utils";
 import { useMiniAppData } from "./use-miniapp-data";
 import { StoreNavigation, type MiniTab } from "./store-navigation";
 import { ResourceState } from "./resource-state";
+import { CatalogScreen } from "./catalog-screen";
+import { StoreHome } from "./store-home";
+import { DEFAULT_CATALOG_FILTERS, type CatalogFilters } from "./catalog-state";
 import type {
   MiniAppCart,
   MiniAppOrder,
@@ -67,15 +68,12 @@ export function MiniAppShell() {
   const [tab, setTab] = React.useState<MiniTab>("home");
   const [showProfileModal, setShowProfileModal] = React.useState(false);
   const [banner, setBanner] = React.useState<{ type: "success" | "error"; text: string } | null>(null);
-  const { initData, loading, error, retryConnection, refreshError, refreshCore, apiFetch,
-    bootstrap, setBootstrap, products, setProducts, cart, setCart,
+  const { loading, error, retryConnection, refreshError, refreshCore, apiFetch,
+    bootstrap, setBootstrap, cart, setCart,
     orders, ordersStatus, refreshOrders, tickets, ticketsStatus, refreshTickets, loadAllData } = useMiniAppData(tab, showProfileModal);
 
   // Catalog filters
-  const [selectedCategory, setSelectedCategory] = React.useState<string>("");
-  const [searchQuery, setSearchQuery] = React.useState<string>("");
-  const [inStockOnly, setInStockOnly] = React.useState<boolean>(false);
-  const [sortBy, setSortBy] = React.useState<string>("featured");
+  const [catalogFilters, setCatalogFilters] = React.useState<CatalogFilters>({ ...DEFAULT_CATALOG_FILTERS });
 
   // Modals & interactive flows
   const [activeProduct, setActiveProduct] = React.useState<MiniAppProduct | null>(null);
@@ -104,35 +102,15 @@ export function MiniAppShell() {
   const [ticketSubject, setTicketSubject] = React.useState("");
   const [ticketMessage, setTicketMessage] = React.useState("");
 
-  // Filtered catalog fetch
-  React.useEffect(() => {
-    if (!initData || tab !== "catalog") return;
-    let active = true;
-    const timer = setTimeout(async () => {
-      try {
-        const qs = new URLSearchParams();
-        if (selectedCategory) qs.set("category", selectedCategory);
-        if (searchQuery.trim()) qs.set("search", searchQuery.trim());
-        if (inStockOnly) qs.set("inStock", "true");
-        if (sortBy) qs.set("sort", sortBy);
-        const res = await apiFetch<{ items: MiniAppProduct[] }>(
-          `/api/miniapp/products?${qs.toString()}`
-        );
-        if (active) setProducts(res.items);
-      } catch (err) {
-        if (active) {
-          setBanner({
-            type: "error",
-            text: err instanceof Error ? err.message : "Failed to filter catalog"
-          });
-        }
-      }
-    }, 150);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [apiFetch, inStockOnly, initData, searchQuery, selectedCategory, setProducts, sortBy, tab]);
+  function browseCatalog(category = "") {
+    setCatalogFilters({ ...DEFAULT_CATALOG_FILTERS, category });
+    setTab("catalog");
+  }
+
+  function selectProduct(product: MiniAppProduct) {
+    setActiveProduct(product);
+    setDetailQty(1);
+  }
 
   async function updateCartQty(productId: string, quantity: number) {
     setBusyAction(`cart:${productId}`);
@@ -372,8 +350,8 @@ export function MiniAppShell() {
               <p className="truncate text-sm font-semibold text-ink">{bootstrap.brand.name}</p>
               <p className="truncate font-mono text-[11px] text-ink-muted">
                 {bootstrap.flags.livePaymentsEnabled
-                  ? "TELEGRAM STARS LIVE"
-                  : "SAFE PREVIEW · MOCK MODE"}
+                  ? "Telegram Stars"
+                  : (bootstrap.flags.isLiveSupplierMode ? "Checkout paused" : "Preview · Checkout unavailable")}
               </p>
             </div>
           </div>
@@ -429,201 +407,16 @@ export function MiniAppShell() {
 
         {/* HOME TAB */}
         {tab === "home" && (
-          <div className="space-y-6">
-            <section className="rounded-2xl border border-hairline bg-surface p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Badge variant="verified">Verified Resale Only</Badge>
-                <Badge variant="stars">Stars (XTR)</Badge>
-              </div>
-              <h1 className="mt-3 text-xl font-semibold tracking-tight text-ink">
-                Authorized Digital Keys & Vouchers
-              </h1>
-              <p className="mt-1.5 text-sm text-ink-secondary">
-                Encrypted digital credential delivery verified after Telegram Stars settlement.
-              </p>
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Button
-                  onClick={() => {
-                    setSelectedCategory("");
-                    setTab("catalog");
-                  }}
-                >
-                  <Search className="h-4 w-4" />
-                  Browse Catalog
-                </Button>
-                <Button variant="outline" onClick={() => setTab("orders")}>
-                  <Receipt className="h-4 w-4" />
-                  My Orders{ordersStatus === "ready" ? ` (${orders.length})` : ""}
-                </Button>
-              </div>
-            </section>
-
-            <section>
-              <div className="mb-3 flex items-center justify-between">
-                <h2 className="text-sm font-semibold uppercase tracking-wider text-ink-secondary">
-                  Categories
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setTab("catalog")}
-                  className="text-xs font-semibold text-accent hover:underline"
-                >
-                  View all
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                {bootstrap.categories.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedCategory(cat.slug);
-                      setTab("catalog");
-                    }}
-                    className="flex min-h-[56px] items-center justify-between rounded-xl border border-hairline bg-surface px-3.5 py-2.5 text-left transition-colors hover:bg-subtle"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-ink">{cat.name}</p>
-                      <p className="font-mono text-[11px] text-ink-muted tabular-nums">
-                        {cat.productCount} verified
-                      </p>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            <section>
-              <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-ink-secondary">
-                Featured Items
-              </h2>
-              <div className="grid gap-3 sm:grid-cols-2">
-                {bootstrap.featuredProducts.map((p) => (
-                  <ProductCard
-                    key={p.id}
-                    product={p}
-                    busy={busyAction === `cart:${p.id}`}
-                    onSelect={() => {
-                      setActiveProduct(p);
-                      setDetailQty(1);
-                    }}
-                    onAddToCart={() => updateCartQty(p.id, 1)}
-                  />
-                ))}
-              </div>
-            </section>
-          </div>
+          <StoreHome bootstrap={bootstrap} busyAction={busyAction}
+            ordersCount={ordersStatus === "ready" ? orders.length : null}
+            onBrowse={browseCatalog} onOrders={() => setTab("orders")}
+            onSelect={selectProduct} onAdd={(id) => { void updateCartQty(id, 1); }} />
         )}
-
         {/* CATALOG TAB */}
         {tab === "catalog" && (
-          <div className="space-y-4">
-            <div className="space-y-3 rounded-xl border border-hairline bg-surface p-4">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-3.5 h-4 w-4 text-ink-muted" />
-                <Input
-                  aria-label="Search products"
-                  placeholder="Search authorized products or SKU..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-9"
-                />
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedCategory("")}
-                  className={cn(
-                    "min-h-[38px] rounded-lg border px-3 text-xs font-semibold transition-colors",
-                    selectedCategory === ""
-                      ? "border-accent bg-[var(--accent-soft)] text-accent"
-                      : "border-hairline bg-subtle text-ink-secondary"
-                  )}
-                >
-                  All
-                </button>
-                {bootstrap.categories.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setSelectedCategory(cat.slug)}
-                    className={cn(
-                      "min-h-[38px] rounded-lg border px-3 text-xs font-semibold transition-colors",
-                      selectedCategory === cat.slug
-                        ? "border-accent bg-[var(--accent-soft)] text-accent"
-                        : "border-hairline bg-subtle text-ink-secondary"
-                    )}
-                  >
-                    {cat.name}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-2 text-xs font-medium text-ink-secondary">
-                  <input
-                    type="checkbox"
-                    checked={inStockOnly}
-                    onChange={(e) => setInStockOnly(e.target.checked)}
-                    className="h-4 w-4 rounded border-hairline text-accent"
-                  />
-                  In stock only
-                </label>
-
-                <Select
-                  aria-label="Sort products"
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value)}
-                  className="w-auto min-w-[150px] text-xs"
-                >
-                  <option value="featured">Featured</option>
-                  <option value="price_asc">Price: Low to High</option>
-                  <option value="price_desc">Price: High to Low</option>
-                  <option value="newest">Newest</option>
-                </Select>
-              </div>
-            </div>
-
-            {products.length === 0 ? (
-              <Card>
-                <CardContent className="py-10 text-center">
-                  <Package className="mx-auto h-9 w-9 text-ink-muted" />
-                  <p className="mt-3 text-sm font-semibold text-ink">No verified products found</p>
-                  <p className="mt-1 text-xs text-ink-secondary">
-                    Try clearing your search or category filter.
-                  </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="mt-4"
-                    onClick={() => {
-                      setSearchQuery("");
-                      setSelectedCategory("");
-                      setInStockOnly(false);
-                    }}
-                  >
-                    Clear Filters
-                  </Button>
-                </CardContent>
-              </Card>
-            ) : (
-              <div className="grid gap-3 sm:grid-cols-2">
-                {products.map((p) => (
-                  <ProductCard
-                    key={p.id}
-                    product={p}
-                    busy={busyAction === `cart:${p.id}`}
-                    onSelect={() => {
-                      setActiveProduct(p);
-                      setDetailQty(1);
-                    }}
-                    onAddToCart={() => updateCartQty(p.id, 1)}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
+          <CatalogScreen apiFetch={apiFetch} categories={bootstrap.categories}
+            filters={catalogFilters} onFilters={setCatalogFilters} busyAction={busyAction}
+            onSelect={selectProduct} onAdd={(id) => { void updateCartQty(id, 1); }} />
         )}
 
         {/* CART TAB */}
@@ -1005,35 +798,36 @@ export function MiniAppShell() {
         {activeProduct && (
           <DialogContent title={activeProduct.title}>
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono text-xs text-ink-muted">{activeProduct.sku}</span>
-                <div className="flex items-center gap-1.5">
-                  <Badge variant={activeProduct.deliveryMode === "MANUAL" ? "stars" : "accent"}>
-                    {activeProduct.deliveryMode === "MANUAL" ? "🤝 Manual" : "⚡ Instant"}
+              <div className="space-y-3 border-b border-hairline pb-4">
+                <p className="text-sm text-ink-secondary">{activeProduct.category.name}</p>
+                <p className="text-2xl font-semibold text-ink tabular-nums">⭐ {formatXtr(activeProduct.sellingPriceXtr)}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={activeProduct.deliveryMode === "MANUAL" ? "stars" : activeProduct.deliveryMode === "INSTANT" ? "accent" : "neutral"}>
+                    {activeProduct.deliveryMode === "MANUAL" ? "Manual delivery" : activeProduct.deliveryMode === "INSTANT" ? "Instant delivery" : "Delivery unconfirmed"}
                   </Badge>
-                  <Badge variant={activeProduct.inStock ? "verified" : "danger"}>
-                    {activeProduct.inStock
-                      ? activeProduct.stockUnlimited
-                        ? "Unlimited"
-                        : `${activeProduct.stock} in stock`
-                      : "Out of stock"}
+                  <Badge variant={activeProduct.inStock ? "neutral" : "danger"}>
+                    {activeProduct.inStock ? activeProduct.stockUnlimited ? "Unlimited" : `${activeProduct.stock} in stock` : "Out of stock"}
                   </Badge>
                 </div>
+                <p className="text-xs leading-relaxed text-ink-secondary">
+                  {activeProduct.deliveryMode === "MANUAL" ? "This order requires additional processing. Track updates in My Orders." : activeProduct.deliveryMode === "INSTANT" ? "Designed for automatic delivery after verified payment, subject to availability." : "Delivery is not confirmed. Do not purchase this item."}
+                </p>
               </div>
-
-              <p className="text-sm leading-relaxed text-ink-secondary">
-                {activeProduct.description}
-              </p>
+              <section aria-label="About this product" className="space-y-1.5">
+                <h3 className="text-sm font-semibold text-ink">About this product</h3>
+                <p className="whitespace-pre-line text-sm leading-relaxed text-ink-secondary [overflow-wrap:anywhere]">{activeProduct.description || activeProduct.shortDescription || "No additional description provided."}</p>
+                <p className="font-mono text-xs text-ink-muted [overflow-wrap:anywhere]">SKU: {activeProduct.sku}</p>
+              </section>
 
               {activeProduct.deliveryInstructions && (
                 <div className="rounded-lg border border-hairline bg-subtle p-3 text-xs text-ink-secondary">
                   <p className="font-semibold text-ink">Delivery & Redemption</p>
-                  <p className="mt-1">{activeProduct.deliveryInstructions}</p>
+                  <p className="mt-1 [overflow-wrap:anywhere]">{activeProduct.deliveryInstructions}</p>
                 </div>
               )}
 
               {activeProduct.warrantyTerms && (
-                <p className="text-xs text-ink-muted">
+                <p className="text-xs text-ink-muted [overflow-wrap:anywhere]">
                   Warranty: {activeProduct.warrantyTerms}
                 </p>
               )}
@@ -1046,7 +840,7 @@ export function MiniAppShell() {
               )}
 
               {activeProduct.inStock && (
-                <div className="flex items-center justify-between border-t border-hairline pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-3">
                   {!bootstrap.flags.isLiveSupplierMode ? (
                     <div className="flex items-center gap-2">
                       <button
@@ -1090,10 +884,10 @@ export function MiniAppShell() {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-2">
                 <Button
                   variant="outline"
-                  disabled={!activeProduct.inStock}
+                  disabled={!activeProduct.inStock || activeProduct.deliveryMode === "UNKNOWN" || busyAction !== null}
                   onClick={async () => {
                     await updateCartQty(activeProduct.id, detailQty);
                     setActiveProduct(null);
@@ -1102,17 +896,15 @@ export function MiniAppShell() {
                   Add to Cart
                 </Button>
                 <Button
-                  disabled={!activeProduct.inStock || busyAction === "checkout"}
-                  onClick={async () => {
-                    if (!bootstrap.user.acceptedTermsAt) {
-                      await handleAcceptTerms();
-                    }
-                    await handleCheckout([{ productId: activeProduct.id, quantity: detailQty }]);
-                  }}
+                  disabled={!activeProduct.inStock || activeProduct.deliveryMode === "UNKNOWN" || busyAction !== null || !bootstrap.user.acceptedTermsAt}
+                  onClick={() => { void handleCheckout([{ productId: activeProduct.id, quantity: detailQty }]); }}
                 >
                   Buy with Stars
                 </Button>
               </div>
+              {!bootstrap.user.acceptedTermsAt && (
+                <p className="text-xs leading-relaxed text-ink-secondary">Add the product to your cart to review and explicitly accept the terms before buying.</p>
+              )}
             </div>
           </DialogContent>
         )}
@@ -1247,69 +1039,5 @@ export function MiniAppShell() {
         </DialogContent>
       </Dialog>
     </div>
-  );
-}
-
-function ProductCard({
-  product,
-  busy,
-  onSelect,
-  onAddToCart
-}: {
-  product: MiniAppProduct;
-  busy: boolean;
-  onSelect: () => void;
-  onAddToCart: () => void;
-}) {
-  return (
-    <Card className="flex flex-col justify-between transition-colors hover:border-[var(--accent-border)]">
-      <CardContent className="flex h-full flex-col justify-between gap-3 p-4">
-        <div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-mono text-[11px] font-medium uppercase text-ink-muted">
-              {product.category.name}
-            </span>
-            <div className="flex flex-wrap items-center gap-1">
-              <Badge variant={product.deliveryMode === "MANUAL" ? "stars" : "neutral"}>
-                {product.deliveryMode === "MANUAL" ? "Manual" : "Instant"}
-              </Badge>
-              <Badge variant={product.inStock ? "verified" : "danger"}>
-                {product.inStock
-                  ? product.stockUnlimited
-                    ? "Unlimited"
-                    : `${product.stock} left`
-                  : "Out"}
-              </Badge>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onSelect}
-            className="mt-2 block min-h-[44px] break-words text-left text-sm font-semibold text-ink hover:text-accent"
-          >
-            {product.title}
-          </button>
-          <p className="mt-1 line-clamp-2 text-xs text-ink-secondary">{product.shortDescription}</p>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
-          <span className="font-mono text-sm font-semibold text-ink tabular-nums">
-            ⭐ {formatXtr(product.sellingPriceXtr)}
-          </span>
-          <div className="flex gap-1.5">
-            <Button variant="outline" size="sm" onClick={onSelect}>
-              Details
-            </Button>
-            <Button
-              size="sm"
-              disabled={!product.inStock || busy}
-              onClick={onAddToCart}
-            >
-              Add
-            </Button>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
   );
 }

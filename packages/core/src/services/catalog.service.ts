@@ -99,7 +99,7 @@ export async function listPublicProducts(
 
   const where: Prisma.ProductWhereInput = { AND: andClauses };
 
-  const orderBy =
+  const orderBy: Prisma.ProductOrderByWithRelationInput[] =
     filter.sort === "price_asc"
       ? [{ sellingPriceXtr: "asc" as const }]
       : filter.sort === "price_desc"
@@ -112,7 +112,7 @@ export async function listPublicProducts(
     prisma.product.count({ where }),
     prisma.product.findMany({
       where,
-      orderBy,
+      orderBy: [...orderBy, { id: "asc" }],
       skip: (page - 1) * pageSize,
       take: pageSize,
       include: { category: true }

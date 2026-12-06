@@ -61,3 +61,10 @@
 - [x] Patch `miniapp-shell.tsx` to decouple bootstrap from `/orders` and `/support`, remove fake zero counts, and fix `Retry Connection` / localized retries.
 - [x] Verify Phase 03 browser E2E tests (`miniapp-architecture.e2e.spec.ts`), full Playwright suite, unit/integration suite, production build, and mock screenshots (`390px` & `1440px`).
 - [ ] Real Telegram Android/iOS WebView device check and lead engineer acceptance pending push/CI review.
+
+## UI/UX Phase 04 — Catalog and product discovery
+- [x] Extract `catalog-state.ts`, `product-card.tsx`, `catalog-screen.tsx`, and `store-home.tsx` with server-driven pagination (`page`/`totalPages`) and isolated query cancellation.
+- [x] Refactor `miniapp-shell.tsx` to use `<StoreHome />`, `<CatalogScreen />`, explicit product-detail terms guard, and restrained preview header status.
+- [x] Harden `apps/web/src/app/api/miniapp/products/route.ts` pagination bounds and add `{ id: "asc" }` tie-breaker in `packages/core/src/services/catalog.service.ts`.
+- [x] Add `tests/e2e/catalog-discovery.e2e.spec.ts` and verify full local build, lint, typecheck, Vitest (`34/34`), and Playwright E2E (`30/30`) suites.
+- [ ] Outstanding launch gates: CI Redis/BullMQ queue integration coverage (skipped on CI runners without Redis, though passing locally with Docker), real Telegram Android/iOS WebView device check, and CI verification on `uiux/04-catalog-discovery`.
