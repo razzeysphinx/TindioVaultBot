@@ -107,7 +107,7 @@ test.describe("TindioVault End-to-End Platform Verification", () => {
     await expect(page.getByText("Profitability Ledger")).toBeVisible();
 
     // Approve pending refund created in prior test
-    await page.getByRole("button", { name: "Refunds" }).click();
+    await page.getByRole("button", { name: "Refunds", exact: true }).click();
     const approveBtn = page.getByRole("button", { name: "Approve & Refund" }).first();
     if (await approveBtn.isVisible()) {
       await approveBtn.click();

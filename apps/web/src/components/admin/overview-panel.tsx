@@ -1,128 +1,25 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, CheckCircle2, DollarSign, Server, ShieldAlert, Star } from "lucide-react";
+import { AlertTriangle, CheckCircle2, DollarSign, Star } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { formatUsd, formatXtr } from "@/lib/utils";
+import { OverviewAttention } from "./overview-attention";
 import type { AdminOverviewData } from "./types";
 
-export function OverviewPanel({
-  data,
-  onNavigate
-}: {
+export function OverviewPanel({ data, onNavigate, canNavigate }: {
   data: AdminOverviewData;
   onNavigate: (tab: string) => void;
+  canNavigate: (tab: string) => boolean;
 }) {
-  const { summary, alerts, dailySeries, topProducts } = data.analytics;
-  const maxXtr = Math.max(1, ...dailySeries.map((d) => d.grossXtr));
+  const { summary, dailySeries, topProducts } = data.analytics;
+  const visibleDays = dailySeries.slice(-14);
+  const maxXtr = Math.max(1, ...visibleDays.map(d => d.grossXtr));
 
   return (
     <div className="min-w-0 space-y-6">
-      {/* Safety Posture Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-surface px-4 py-3">
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
-          <Badge variant={data.safetyPosture.livePaymentsEnabled ? "verified" : "stars"}>
-            Payments: {data.safetyPosture.livePaymentsEnabled ? "LIVE XTR" : "DISABLED (SAFE)"}
-          </Badge>
-          <Badge
-            variant={data.safetyPosture.liveSupplierPurchasesEnabled ? "verified" : "stars"}
-          >
-            Supplier Purchases:{" "}
-            {data.safetyPosture.liveSupplierPurchasesEnabled ? "LIVE" : "DISABLED"}
-          </Badge>
-          <Badge variant="neutral">Adapter: {data.safetyPosture.adapterMode.toUpperCase()}</Badge>
-          <Badge variant={data.safetyPosture.currency === "USD" ? "verified" : "stars"}>
-            Currency: {data.safetyPosture.currency ?? "MOCK"}
-          </Badge>
-          <Badge
-            variant={data.supplierHealth.circuitState === "CLOSED" ? "verified" : "danger"}
-          >
-            Circuit: {data.supplierHealth.circuitState}
-          </Badge>
-          <Badge variant={data.analytics.workerHeartbeat?.healthy ? "verified" : "neutral"}>
-            Worker: {data.analytics.workerHeartbeat?.healthy ? "ONLINE" : "IDLE/OFFLINE"}
-          </Badge>
-        </div>
-        <span className="font-mono text-xs text-ink-muted">
-          Window: Last {data.analytics.periodDays} days
-        </span>
-      </div>
-
-      {/* Actionable Alerts */}
-      {(alerts.reviewOrdersCount > 0 ||
-        alerts.pendingRefundsCount > 0 ||
-        alerts.lowStockCount > 0 ||
-        (alerts.manualPendingCount ?? 0) > 0 ||
-        (alerts.duplicatePaymentsCount ?? 0) > 0) && (
-        <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3">
-          {alerts.reviewOrdersCount > 0 && (
-            <button
-              type="button"
-              onClick={() => onNavigate("orders")}
-              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-danger-bg px-4 py-3 text-left text-xs font-semibold text-danger"
-            >
-              <span className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
-                <ShieldAlert className="h-4 w-4" />
-                {alerts.reviewOrdersCount} order(s) need failed/uncertain review
-              </span>
-              <span>Inspect →</span>
-            </button>
-          )}
-          {(alerts.manualPendingCount ?? 0) > 0 && (
-            <button
-              type="button"
-              onClick={() => onNavigate("orders")}
-              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-stars-bg px-4 py-3 text-left text-xs font-semibold text-stars"
-            >
-              <span className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
-                <AlertTriangle className="h-4 w-4" />
-                {alerts.manualPendingCount} manual fulfillment order(s) pending
-              </span>
-              <span>Track →</span>
-            </button>
-          )}
-          {(alerts.duplicatePaymentsCount ?? 0) > 0 && (
-            <button
-              type="button"
-              onClick={() => onNavigate("orders")}
-              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-danger-bg px-4 py-3 text-left text-xs font-semibold text-danger"
-            >
-              <span className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
-                <ShieldAlert className="h-4 w-4" />
-                {alerts.duplicatePaymentsCount} duplicate payment review(s)
-              </span>
-              <span>Review →</span>
-            </button>
-          )}
-          {alerts.pendingRefundsCount > 0 && (
-            <button
-              type="button"
-              onClick={() => onNavigate("refunds")}
-              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-stars-bg px-4 py-3 text-left text-xs font-semibold text-stars"
-            >
-              <span className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
-                <AlertTriangle className="h-4 w-4" />
-                {alerts.pendingRefundsCount} pending refund request(s)
-              </span>
-              <span>Review →</span>
-            </button>
-          )}
-          {alerts.lowStockCount > 0 && (
-            <button
-              type="button"
-              onClick={() => onNavigate("catalog")}
-              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-stars-bg px-4 py-3 text-left text-xs font-semibold text-stars"
-            >
-              <span className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
-                <Server className="h-4 w-4" />
-                {alerts.lowStockCount} active SKU(s) low on stock
-              </span>
-              <span>Inventory →</span>
-            </button>
-          )}
-        </div>
-      )}
+      <OverviewAttention data={data} onNavigate={onNavigate} canNavigate={canNavigate} />
 
       {/* KPI Strip */}
       <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -139,7 +36,7 @@ export function OverviewPanel({
           icon={DollarSign}
         />
         <KpiCard
-          label="Net Margin Estimate"
+          label="Net profit estimate"
           value={formatUsd(summary.realizedProfitUsd)}
           sub={`Estimated margin ${summary.netMarginPct}% (incl. hosting)`}
           icon={CheckCircle2}
@@ -160,60 +57,23 @@ export function OverviewPanel({
       {/* Chart & Profitability Waterfall */}
       <div className="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-3">
         <Card className="min-w-0 lg:col-span-2">
-          <CardHeader>
-            <div>
-              <h2 className="text-sm font-semibold text-ink">Revenue & Profit Trend</h2>
-              <p className="text-xs text-ink-muted">Daily verified XTR sales volume</p>
-            </div>
-            <span className="font-mono text-xs text-ink-secondary tabular-nums">
-              {dailySeries.length} active days
-            </span>
+          <CardHeader className="flex-wrap">
+            <div className="min-w-0"><h2 className="font-semibold">Order volume (XTR)</h2><p className="mt-1 text-xs text-ink-muted">Most recent 14 active order dates in the selected period (UTC)</p></div>
+            <span className="text-xs text-ink-secondary">{visibleDays.length} displayed</span>
           </CardHeader>
           <CardContent>
-            {dailySeries.length === 0 ? (
-              <div className="flex h-44 items-center justify-center rounded-lg border border-dashed border-hairline text-xs text-ink-muted">
-                No paid transactions in this period yet.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <svg
-                  role="img"
-                  aria-label="Daily gross XTR trend chart"
-                  viewBox="0 0 600 180"
-                  className="h-44 w-full"
-                >
-                  {dailySeries.slice(-14).map((point, idx, arr) => {
-                    const barWidth = Math.max(12, Math.floor(540 / arr.length) - 8);
-                    const x = 30 + idx * Math.floor(540 / arr.length);
-                    const barH = Math.max(6, Math.round((point.grossXtr / maxXtr) * 130));
-                    const y = 148 - barH;
-                    return (
-                      <g key={point.date}>
-                        <rect
-                          x={x}
-                          y={y}
-                          width={barWidth}
-                          height={barH}
-                          rx="4"
-                          fill="#0f766e"
-                          opacity="0.88"
-                        />
-                        <text
-                          x={x + barWidth / 2}
-                          y="168"
-                          textAnchor="middle"
-                          fontSize="9"
-                          fill="#64748b"
-                          fontFamily="monospace"
-                        >
-                          {point.date.slice(5)}
-                        </text>
-                      </g>
-                    );
-                  })}
-                </svg>
-              </div>
-            )}
+            {visibleDays.length === 0 ? <p className="rounded-lg border border-dashed border-hairline p-6 text-sm text-ink-muted">No recorded order volume in this period.</p> : <div className="space-y-3">
+              <svg role="img" aria-label="Order volume in XTR by order creation date" viewBox="0 0 600 180" className="h-auto w-full max-w-full text-accent">
+                {visibleDays.map((point, idx) => {
+                  const slot = 540 / visibleDays.length;
+                  const width = Math.max(1, slot - 8);
+                  const x = 30 + idx * slot;
+                  const height = Math.max(0, (point.grossXtr / maxXtr) * 125);
+                  return <g key={point.date}><title>{point.date}: {formatXtr(point.grossXtr)}</title><rect x={x} y={146 - height} width={width} height={height} rx="3" fill="currentColor" /><text x={x + width / 2} y="167" textAnchor="middle" fontSize="9" fill="var(--text-muted)">{point.date.slice(5)}</text></g>;
+                })}
+              </svg>
+              <details className="rounded-lg border border-hairline p-3"><summary className="cursor-pointer text-sm font-medium">View chart values</summary><dl className="mt-2 space-y-2">{visibleDays.map(point => <div key={point.date} className="flex flex-wrap justify-between gap-2 text-sm"><dt>{point.date}</dt><dd className="tabular-nums">{formatXtr(point.grossXtr)}</dd></div>)}</dl></details>
+            </div>}
           </CardContent>
         </Card>
 
@@ -255,8 +115,8 @@ export function OverviewPanel({
             />
             <div className="border-t border-hairline pt-3">
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-ink">Net Operating Profit</span>
-                <span className="font-mono text-base font-semibold text-verified tabular-nums">
+                <span className="font-semibold text-ink">Estimated net operating profit</span>
+                <span className={`font-mono text-base font-semibold tabular-nums ${summary.realizedProfitUsd >= 0 ? "text-verified" : "text-danger"}`}>
                   {formatUsd(summary.realizedProfitUsd)}
                 </span>
               </div>
@@ -296,13 +156,15 @@ export function OverviewPanel({
         <Card className="min-w-0">
           <CardHeader>
             <h2 className="text-sm font-semibold text-ink">Recent Orders</h2>
-            <button
-              type="button"
-              onClick={() => onNavigate("orders")}
-              className="text-xs font-semibold text-accent hover:underline"
-            >
-              View all
-            </button>
+            {canNavigate("orders") && (
+              <button
+                type="button"
+                onClick={() => onNavigate("orders")}
+                className="text-xs font-semibold text-accent hover:underline"
+              >
+                View all
+              </button>
+            )}
           </CardHeader>
           <CardContent>
             {data.recentOrders.length === 0 ? (
