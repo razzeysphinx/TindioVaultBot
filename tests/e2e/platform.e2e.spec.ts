@@ -67,7 +67,9 @@ test.describe("TindioVault End-to-End Platform Verification", () => {
     await page.getByRole("button", { name: /Simulate Verified Stars Payment/i }).click();
 
     // Verify FULFILLED order and encrypted delivery reveal
-    await expect(page.getByText("FULFILLED").first()).toBeVisible({ timeout: 15000 });
+    await expect(
+      page.getByRole("article", { name: /^Order TV-/ }).filter({ has: page.getByText("Delivered", { exact: true }) }).first()
+    ).toBeVisible({ timeout: 15000 });
     await page.getByRole("button", { name: /Reveal Key \/ Delivery/i }).first().click();
     await expect(page.getByText(/MOCK-TV-DEV-JETBRAINS-1M/)).toBeVisible();
     await page.getByLabel("Close modal").click();
@@ -76,7 +78,9 @@ test.describe("TindioVault End-to-End Platform Verification", () => {
     await page.getByRole("button", { name: "Request Refund" }).first().click();
     await page.getByPlaceholder("Explain the issue with your order or key...").fill("Testing refund UI flow");
     await page.getByRole("button", { name: "Submit Refund Request" }).click();
-    await expect(page.getByText("REFUND_REQUESTED").first()).toBeVisible();
+    await expect(
+      page.getByRole("article", { name: /^Order TV-/ }).filter({ has: page.getByText("Refund requested", { exact: true }) }).first()
+    ).toBeVisible();
 
     // Support center ticket
     await page.getByRole("button", { name: /^Support$/i }).click();

@@ -81,7 +81,11 @@ export async function POST(req: NextRequest) {
           orderNumber: order.orderNumber,
           status: order.status,
           totalXtr: order.totalXtr,
-          items: order.items
+          items: order.items.map(i => ({
+            id: i.id, productId: i.productId, productTitleSnapshot: i.productTitleSnapshot,
+            skuSnapshot: i.skuSnapshot, deliveryModeSnapshot: i.deliveryModeSnapshot,
+            quantity: i.quantity, unitPriceXtr: i.unitPriceXtr, lineTotalXtr: i.lineTotalXtr
+          }))
         }
       });
     }
@@ -125,7 +129,11 @@ export async function POST(req: NextRequest) {
         orderNumber: order.orderNumber,
         status: order.status,
         totalXtr: order.totalXtr,
-        items: order.items
+        items: order.items.map(i => ({
+          id: i.id, productId: i.productId, productTitleSnapshot: i.productTitleSnapshot,
+          skuSnapshot: i.skuSnapshot, deliveryModeSnapshot: i.deliveryModeSnapshot,
+          quantity: i.quantity, unitPriceXtr: i.unitPriceXtr, lineTotalXtr: i.lineTotalXtr
+        }))
       }
     });
   } catch (err) {

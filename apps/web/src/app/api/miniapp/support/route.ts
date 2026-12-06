@@ -7,8 +7,8 @@ import { enforceRateLimit, jsonError, requireMiniAppUser } from "@/lib/server-au
 const createTicketSchema = z.object({
   orderId: z.string().optional().nullable(),
   category: z.enum(["GENERAL", "PAYMENT", "DELIVERY", "REFUND"]).default("GENERAL"),
-  subject: z.string().min(3).max(140),
-  message: z.string().min(5).max(2000)
+  subject: z.string().trim().min(3).max(140),
+  message: z.string().trim().min(5).max(2000)
 });
 
 export async function GET(req: NextRequest) {
@@ -16,7 +16,11 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
 
   const tickets = await listUserSupportTickets(getPrisma(), auth.user.id);
-  return NextResponse.json({ ok: true, tickets });
+  return NextResponse.json({ ok: true, tickets: tickets.map(t => ({
+    id: t.id, ticketNumber: t.ticketNumber, category: t.category, subject: t.subject,
+    status: t.status, createdAt: t.createdAt,
+    messages: t.messages.map(m => ({ id: m.id, senderType: m.senderType, body: m.body, createdAt: m.createdAt }))
+  })) }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function POST(req: NextRequest) {
@@ -35,7 +39,7 @@ export async function POST(req: NextRequest) {
       subject: body.subject,
       message: body.message
     });
-    return NextResponse.json({ ok: true, ticket });
+    return NextResponse.json({ ok: true, ticket: { id: ticket.id, ticketNumber: ticket.ticketNumber } }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (err) {
     return jsonError(400, "SUPPORT_ERROR", err instanceof Error ? err.message : "Ticket invalid");
   }

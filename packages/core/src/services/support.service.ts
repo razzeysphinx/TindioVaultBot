@@ -11,6 +11,13 @@ export async function createSupportTicket(
     message: string;
   }
 ) {
+  if (params.orderId) {
+    const owned = await prisma.order.findFirst({
+      where: { id: params.orderId, userId: params.userId },
+      select: { id: true }
+    });
+    if (!owned) throw new Error("Order not found");
+  }
   const ticketNumber = `SUP-${randomBytes(3).toString("hex").toUpperCase()}`;
 
   return prisma.supportTicket.create({

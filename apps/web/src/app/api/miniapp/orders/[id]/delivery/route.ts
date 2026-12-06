@@ -20,5 +20,5 @@ export async function GET(
     return jsonError(404, "DELIVERY_NOT_FOUND", "No delivery payload available for this order");
   }
 
-  return NextResponse.json({ ok: true, delivery });
+  return NextResponse.json({ ok: true, delivery }, { headers: { "Cache-Control": "private, no-store" } });
 }

@@ -4,11 +4,8 @@ import * as React from "react";
 import {
   AlertCircle,
   CheckCircle2,
-  Copy,
-  KeyRound,
   Minus,
   Plus,
-  Receipt,
   RefreshCw,
   ShieldCheck,
   User as UserIcon
@@ -17,22 +14,23 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { Input, Select, Textarea } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn, formatXtr } from "@/lib/utils";
 import { useMiniAppData } from "./use-miniapp-data";
 import { StoreNavigation, type MiniTab } from "./store-navigation";
-import { ResourceState } from "./resource-state";
 import { CatalogScreen } from "./catalog-screen";
 import { StoreHome } from "./store-home";
 import { DEFAULT_CATALOG_FILTERS, type CatalogFilters } from "./catalog-state";
 import { CartScreen } from "./cart-screen";
+import { OrderScreen } from "./order-screen";
+import { SupportScreen } from "./support-screen";
+import { DeliveryDialog, type RevealedDelivery } from "./delivery-dialog";
 import { makeCheckoutKey, openTelegramInvoice, reviewKey, type CheckoutReview, type CheckoutResponse, type OrderPaymentStatus } from "./checkout-flow";
 import type {
   MiniAppCart,
   MiniAppOrder,
-  MiniAppProduct,
-  MiniAppTicket
+  MiniAppProduct
 } from "./types";
 
 declare global {
@@ -50,18 +48,6 @@ declare global {
 }
 
 
-
-const STATUS_BADGE_MAP: Record<string, "verified" | "stars" | "danger" | "neutral" | "accent"> = {
-  FULFILLED: "verified",
-  PAID_VERIFIED: "accent",
-  FULFILLMENT_QUEUED: "accent",
-  SUPPLIER_PROCESSING: "stars",
-  AWAITING_PAYMENT: "neutral",
-  UNCERTAIN: "stars",
-  FAILED: "danger",
-  REFUND_REQUESTED: "stars",
-  REFUNDED: "neutral"
-};
 
 export function MiniAppShell() {
   const [tab, setTab] = React.useState<MiniTab>("home");
@@ -92,12 +78,22 @@ export function MiniAppShell() {
     message: string;
   } | null>(null);
 
-  const [revealedDelivery, setRevealedDelivery] = React.useState<{
-    orderNumber: string;
-    deliverySummary: string;
-    items: Array<{ title: string; sku: string; delivery: Record<string, unknown> }>;
-  } | null>(null);
-  const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
+  const [revealedDelivery, setRevealedDelivery] = React.useState<RevealedDelivery | null>(null);
+  const deliveryRequest = React.useRef<AbortController | null>(null);
+  const [linkedOrder, setLinkedOrder] = React.useState<MiniAppOrder | null>(null);
+  React.useEffect(() => {
+    const hide = () => {
+      if (document.visibilityState === "hidden") {
+        deliveryRequest.current?.abort();
+        setRevealedDelivery(null);
+      }
+    };
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      document.removeEventListener("visibilitychange", hide);
+      deliveryRequest.current?.abort();
+    };
+  }, []);
 
   const [refundOrder, setRefundOrder] = React.useState<MiniAppOrder | null>(null);
   const [refundReason, setRefundReason] = React.useState("");
@@ -187,7 +183,7 @@ export function MiniAppShell() {
   }
 
   async function handleCheckout(directItems?: Array<{ productId: string; quantity: number }>) {
-    if (mutationLock.current || busyAction || heldOrder || !bootstrap?.user.acceptedTermsAt || pendingPreviewOrder) return;
+    if (mutationLock.current || busyAction || heldOrder || !bootstrap?.user.acceptedTermsAt || bootstrap.user.acceptedTermsVersion !== bootstrap.brand.termsVersion || pendingPreviewOrder) return;
     if (!bootstrap.flags.livePaymentsEnabled && !bootstrap.flags.canDevSimulatePayment) return;
     if (bootstrap.flags.livePaymentsEnabled && !window.Telegram?.WebApp?.openInvoice) {
       setBanner({ type: "error", text: "Open the store inside Telegram to pay with Stars." });
@@ -273,88 +269,69 @@ export function MiniAppShell() {
   }
 
   async function handleRevealDelivery(orderId: string) {
+    if (mutationLock.current || busyAction || deliveryRequest.current) return;
+    const controller = new AbortController();
+    deliveryRequest.current = controller;
+    mutationLock.current = true;
     setBusyAction(`reveal:${orderId}`);
+    setRevealedDelivery(null);
+    setBanner(null);
     try {
-      const res = await apiFetch<{
-        delivery: {
-          orderNumber: string;
-          deliverySummary: string;
-          payload: {
-            items: Array<{ title: string; sku: string; delivery: Record<string, unknown> }>;
-          };
-        };
-      }>(`/api/miniapp/orders/${orderId}/delivery`);
-      setRevealedDelivery({
-        orderNumber: res.delivery.orderNumber,
-        deliverySummary: res.delivery.deliverySummary,
-        items: res.delivery.payload.items
-      });
-    } catch (err) {
-      setBanner({
-        type: "error",
-        text: err instanceof Error ? err.message : "Could not decrypt delivery"
-      });
+      const res = await apiFetch<{ delivery: { orderNumber: string; deliverySummary: string; payload: { items: RevealedDelivery["items"] } } }>(
+        `/api/miniapp/orders/${encodeURIComponent(orderId)}/delivery`, { signal: controller.signal }
+      );
+      if (!controller.signal.aborted && document.visibilityState !== "hidden") {
+        setRevealedDelivery({ orderNumber: res.delivery.orderNumber, deliverySummary: res.delivery.deliverySummary, items: res.delivery.payload.items });
+      }
+    } catch {
+      if (!controller.signal.aborted) setBanner({ type: "error", text: "Delivery could not be opened. Refresh your orders or contact support." });
     } finally {
+      deliveryRequest.current = null;
+      mutationLock.current = false;
       setBusyAction(null);
     }
   }
 
   async function handleSubmitRefund(e: React.FormEvent) {
     e.preventDefault();
-    if (!refundOrder) return;
+    if (!refundOrder || mutationLock.current || busyAction || refundReason.trim().length < 5) return;
+    mutationLock.current = true;
     setBusyAction("refund");
+    setBanner(null);
     try {
-      await apiFetch(`/api/miniapp/orders/${refundOrder.id}/refund`, {
-        method: "POST",
-        body: JSON.stringify({ reason: refundReason })
+      await apiFetch(`/api/miniapp/orders/${encodeURIComponent(refundOrder.id)}/refund`, {
+        method: "POST", body: JSON.stringify({ reason: refundReason.trim() })
       });
       setRefundOrder(null);
       setRefundReason("");
       await loadAllData();
       setBanner({ type: "success", text: "Refund request submitted for operator review" });
-    } catch (err) {
-      setBanner({
-        type: "error",
-        text: err instanceof Error ? err.message : "Failed to submit refund request"
-      });
-    } finally {
-      setBusyAction(null);
-    }
+    } catch {
+      setBanner({ type: "error", text: "Refund request could not be confirmed. Check your order before submitting again." });
+      setRefundOrder(null);
+      void refreshOrders();
+    } finally { mutationLock.current = false; setBusyAction(null); }
   }
 
   async function handleCreateTicket(e: React.FormEvent) {
     e.preventDefault();
+    if (mutationLock.current || busyAction || ticketSubject.trim().length < 3 || ticketMessage.trim().length < 5) return;
+    mutationLock.current = true;
     setBusyAction("ticket");
+    setBanner(null);
     try {
-      const res = await apiFetch<{ ticket: MiniAppTicket }>("/api/miniapp/support", {
-        method: "POST",
-        body: JSON.stringify({
-          category: ticketCategory,
-          subject: ticketSubject,
-          message: ticketMessage
-        })
+      const res = await apiFetch<{ ticket: { id: string; ticketNumber: string } }>("/api/miniapp/support", {
+        method: "POST", body: JSON.stringify({ orderId: linkedOrder?.id ?? null, category: ticketCategory, subject: ticketSubject.trim(), message: ticketMessage.trim() })
       });
-      void refreshTickets();
+      setLinkedOrder(null);
       setTicketSubject("");
       setTicketMessage("");
-      setBanner({
-        type: "success",
-        text: `Support ticket ${res.ticket.ticketNumber} created`
-      });
-    } catch (err) {
-      setBanner({
-        type: "error",
-        text: err instanceof Error ? err.message : "Could not create ticket"
-      });
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  function copyText(keyId: string, text: string) {
-    navigator.clipboard?.writeText(text);
-    setCopiedKey(keyId);
-    setTimeout(() => setCopiedKey(null), 1600);
+      setBanner({ type: "success", text: `Support ticket ${res.ticket.ticketNumber} created` });
+      void refreshTickets();
+    } catch {
+      setBanner({ type: "error", text: "Ticket submission could not be confirmed. Check your tickets before trying again." });
+      void refreshTickets();
+    } finally { mutationLock.current = false; setBusyAction(null); }
   }
 
   if (loading) {
@@ -389,6 +366,8 @@ export function MiniAppShell() {
       </div>
     );
   }
+
+  const currentTermsAccepted = Boolean(bootstrap.user.acceptedTermsAt && bootstrap.user.acceptedTermsVersion === bootstrap.brand.termsVersion);
 
   return (
     <div className="tg-miniapp-shell tv-store-viewport tv-store-shell bg-canvas text-ink">
@@ -486,234 +465,20 @@ export function MiniAppShell() {
         )}
 
         {/* ORDERS TAB */}
-        {tab === "orders" && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-ink">Order History</h2>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void refreshOrders()} disabled={ordersStatus === "loading"}
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Refresh
-              </Button>
-            </div>
-
-            {ordersStatus !== "ready" ? (
-              <ResourceState status={ordersStatus} name="orders" onRetry={() => void refreshOrders()} />
-            ) : orders.length === 0 ? (
-              <Card>
-                <CardContent className="py-10 text-center">
-                  <Receipt className="mx-auto h-9 w-9 text-ink-muted" />
-                  <p className="mt-3 text-sm font-semibold text-ink">No orders yet</p>
-                  <p className="mt-1 text-xs text-ink-secondary">
-                    Completed Telegram Stars purchases and encrypted keys will appear here.
-                  </p>
-                  <Button className="mt-4" onClick={() => setTab("catalog")}>
-                    Explore Catalog
-                  </Button>
-                </CardContent>
-              </Card>
-            ) : (
-              <div className="space-y-3">
-                {orders.map((order) => (
-                  <Card key={order.id}>
-                    <CardContent className="space-y-3 p-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <p className="font-mono text-sm font-semibold text-ink">
-                            {order.orderNumber}
-                          </p>
-                          <p className="text-xs text-ink-muted">
-                            {new Date(order.createdAt).toLocaleString()}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Badge variant={STATUS_BADGE_MAP[order.status] ?? "neutral"}>
-                            {order.status}
-                          </Badge>
-                          <span className="font-mono text-sm font-semibold text-ink tabular-nums">
-                            ⭐ {order.totalXtr}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1 border-t border-hairline pt-2 text-xs text-ink-secondary">
-                        {order.items.map((item) => (
-                          <div key={item.id} className="flex justify-between gap-2">
-                            <span className="truncate">
-                              {item.productTitleSnapshot} × {item.quantity}
-                            </span>
-                            <span className="font-mono tabular-nums">
-                              {formatXtr(item.lineTotalXtr)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-
-                      {order.status === "SUPPLIER_PROCESSING" && (
-                        <p className="rounded-lg bg-stars-bg px-3 py-2 text-xs text-stars">
-                          Manual supplier fulfillment in progress. You will be notified privately as
-                          soon as processing completes.
-                        </p>
-                      )}
-
-                      {order.failureReason && (
-                        <p className="rounded-lg bg-danger-bg px-3 py-2 text-xs text-danger">
-                          {order.failureReason}
-                        </p>
-                      )}
-
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        {order.delivery && (
-                          <Button
-                            size="sm"
-                            disabled={busyAction === `reveal:${order.id}`}
-                            onClick={() => handleRevealDelivery(order.id)}
-                          >
-                            <KeyRound className="h-3.5 w-3.5" />
-                            Reveal Key / Delivery
-                          </Button>
-                        )}
-                        {[
-                          "FULFILLED",
-                          "FAILED",
-                          "UNCERTAIN",
-                          "PAID_VERIFIED",
-                          "SUPPLIER_PROCESSING"
-                        ].includes(order.status) &&
-                          order.refundRequests.length === 0 && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => {
-                                setRefundOrder(order);
-                                setRefundReason("");
-                              }}
-                            >
-                              Request Refund
-                            </Button>
-                          )}
-                      </div>
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
+        {tab === "orders" && <OrderScreen orders={orders} status={ordersStatus} busy={busyAction !== null || checkingPayment}
+          onRefresh={() => void refreshOrders()} onBrowse={() => browseCatalog()}
+          onReveal={id => void handleRevealDelivery(id)}
+          onRefund={order => { setRefundOrder(order); setRefundReason(""); }}
+          onSupport={order => {
+            setLinkedOrder(order);
+            setTicketCategory(order.paidAt ? "DELIVERY" : "PAYMENT");
+            setTab("support");
+          }} />}
         {/* SUPPORT TAB */}
-        {tab === "support" && (
-          <div className="space-y-5">
-            <Card>
-              <CardContent className="space-y-2 p-5">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-semibold text-ink">
-                    Support & Payment Help (/paysupport)
-                  </h2>
-                  <Badge variant="accent">{bootstrap.brand.supportHandle}</Badge>
-                </div>
-                <p className="text-xs leading-relaxed text-ink-secondary">
-                  All digital purchases use Telegram Stars (XTR). If a delivery fails or an
-                  uncertain supplier order cannot be fulfilled, submit a ticket or request an XTR
-                  refund from Order History.
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardContent className="p-5">
-                <h3 className="text-sm font-semibold text-ink">Open a Support Ticket</h3>
-                <form onSubmit={handleCreateTicket} className="mt-3 space-y-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-ink-secondary">
-                      Topic
-                    </label>
-                    <Select
-                      value={ticketCategory}
-                      onChange={(e) => setTicketCategory(e.target.value)}
-                    >
-                      <option value="GENERAL">General Inquiry</option>
-                      <option value="PAYMENT">Telegram Stars Payment</option>
-                      <option value="DELIVERY">Digital Delivery Issue</option>
-                      <option value="REFUND">Refund Question</option>
-                    </Select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-ink-secondary">
-                      Subject
-                    </label>
-                    <Input
-                      required
-                      minLength={3}
-                      placeholder="Short summary of your issue"
-                      value={ticketSubject}
-                      onChange={(e) => setTicketSubject(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-ink-secondary">
-                      Details
-                    </label>
-                    <Textarea
-                      required
-                      minLength={5}
-                      placeholder="Include order number if applicable..."
-                      value={ticketMessage}
-                      onChange={(e) => setTicketMessage(e.target.value)}
-                    />
-                  </div>
-                  <Button type="submit" disabled={busyAction === "ticket"} className="w-full">
-                    Submit Ticket
-                  </Button>
-                </form>
-              </CardContent>
-            </Card>
-
-            <div className="space-y-3">
-              <h3 className="text-sm font-semibold uppercase tracking-wider text-ink-secondary">
-                Your Tickets{ticketsStatus === "ready" ? ` (${tickets.length})` : ""}
-              </h3>
-              {ticketsStatus !== "ready" ? (
-                <ResourceState status={ticketsStatus} name="support tickets" onRetry={() => void refreshTickets()} />
-              ) : tickets.length === 0 ? (
-                <Card>
-                  <CardContent className="py-6 text-center text-xs text-ink-muted">
-                    No support tickets opened yet.
-                  </CardContent>
-                </Card>
-              ) : (
-                tickets.map((t) => (
-                  <Card key={t.id}>
-                    <CardContent className="space-y-2 p-4">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-semibold text-ink">
-                          {t.ticketNumber} · {t.category}
-                        </span>
-                        <Badge variant={t.status === "RESOLVED" ? "verified" : "stars"}>
-                          {t.status}
-                        </Badge>
-                      </div>
-                      <p className="text-sm font-semibold text-ink">{t.subject}</p>
-                      <div className="space-y-1.5 border-t border-hairline pt-2">
-                        {t.messages.map((m) => (
-                          <div key={m.id} className="text-xs text-ink-secondary">
-                            <span className="font-mono font-semibold text-ink">
-                              {m.senderType}:
-                            </span>{" "}
-                            {m.body}
-                          </div>
-                        ))}
-                      </div>
-                    </CardContent>
-                  </Card>
-                ))
-              )}
-            </div>
-          </div>
-        )}
+        {tab === "support" && <SupportScreen handle={bootstrap.brand.supportHandle} tickets={tickets} status={ticketsStatus}
+          busy={busyAction !== null || checkingPayment} category={ticketCategory} subject={ticketSubject} message={ticketMessage}
+          linkedOrder={linkedOrder} onCategory={setTicketCategory} onSubject={setTicketSubject} onMessage={setTicketMessage}
+          onUnlink={() => setLinkedOrder(null)} onSubmit={handleCreateTicket} onRefresh={() => void refreshTickets()} />}
       </main>
 
       <StoreNavigation tab={tab} quantity={cart.totalQuantity} onNavigate={setTab} />
@@ -821,13 +586,13 @@ export function MiniAppShell() {
                   Add to Cart
                 </Button>
                 <Button
-                  disabled={!activeProduct.inStock || activeProduct.deliveryMode === "UNKNOWN" || busyAction !== null || Boolean(heldOrder) || !bootstrap.user.acceptedTermsAt || (!bootstrap.flags.livePaymentsEnabled && !bootstrap.flags.canDevSimulatePayment)}
+                  disabled={!activeProduct.inStock || activeProduct.deliveryMode === "UNKNOWN" || busyAction !== null || Boolean(heldOrder) || !currentTermsAccepted || (!bootstrap.flags.livePaymentsEnabled && !bootstrap.flags.canDevSimulatePayment)}
                   onClick={() => { void handleCheckout([{ productId: activeProduct.id, quantity: detailQty }]); }}
                 >
                   Buy with Stars
                 </Button>
               </div>
-              {!bootstrap.user.acceptedTermsAt && (
+              {!currentTermsAccepted && (
                 <p className="text-xs leading-relaxed text-ink-secondary">Add the product to your cart to review and explicitly accept the terms before buying.</p>
               )}
             </div>
@@ -870,59 +635,23 @@ export function MiniAppShell() {
       </Dialog>
 
       {/* Decrypted Delivery Modal */}
-      <Dialog
-        open={Boolean(revealedDelivery)}
-        onOpenChange={(o) => !o && setRevealedDelivery(null)}
-      >
-        {revealedDelivery && (
-          <DialogContent title={`Delivery — ${revealedDelivery.orderNumber}`}>
-            <div className="space-y-4">
-              <p className="text-xs text-ink-secondary">{revealedDelivery.deliverySummary}</p>
-              {revealedDelivery.items.map((item, idx) => {
-                const payloadText = JSON.stringify(item.delivery, null, 2);
-                const keyId = `${item.sku}-${idx}`;
-                return (
-                  <div key={keyId} className="rounded-xl border border-hairline bg-subtle p-3">
-                    <div className="mb-2 flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-ink">{item.title}</span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => copyText(keyId, payloadText)}
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                        {copiedKey === keyId ? "Copied" : "Copy"}
-                      </Button>
-                    </div>
-                    <pre className="overflow-x-auto rounded-lg bg-surface p-2.5 font-mono text-xs text-ink">
-                      {payloadText}
-                    </pre>
-                  </div>
-                );
-              })}
-            </div>
-          </DialogContent>
-        )}
-      </Dialog>
+      {revealedDelivery && <DeliveryDialog delivery={revealedDelivery} onClose={() => setRevealedDelivery(null)} />}
 
       {/* Refund Request Modal */}
-      <Dialog open={Boolean(refundOrder)} onOpenChange={(o) => !o && setRefundOrder(null)}>
+      <Dialog open={Boolean(refundOrder)} onOpenChange={(o) => { if (!o && busyAction !== "refund") setRefundOrder(null); }}>
         {refundOrder && (
           <DialogContent title={`Request Refund — ${refundOrder.orderNumber}`}>
             <form onSubmit={handleSubmitRefund} className="space-y-4">
               <p className="text-xs text-ink-secondary">
                 Requested refund amount: <strong>⭐ {formatXtr(refundOrder.totalXtr)}</strong>
               </p>
-              <Textarea
-                required
-                minLength={5}
-                placeholder="Explain the issue with your order or key..."
-                value={refundReason}
-                onChange={(e) => setRefundReason(e.target.value)}
-              />
-              <Button type="submit" disabled={busyAction === "refund"} className="w-full">
-                Submit Refund Request
-              </Button>
+              <p className="text-sm text-ink-secondary">This submits a request for review, not an automatic refund. Do not include purchased codes or passwords.</p>
+              <label className="block space-y-2 text-sm font-medium">Reason
+                <Textarea required minLength={5} maxLength={500} disabled={busyAction === "refund"}
+                  placeholder="Explain the issue with your order or key..." value={refundReason}
+                  onChange={e => setRefundReason(e.target.value)} />
+              </label>
+              <Button type="submit" disabled={busyAction !== null || refundReason.trim().length < 5} className="w-full">Submit Refund Request</Button>
             </form>
           </DialogContent>
         )}
@@ -943,22 +672,22 @@ export function MiniAppShell() {
               </span>
             </div>
             <div className="flex justify-between border-b border-hairline pb-2">
-              <span className="text-ink-secondary">Orders Placed</span>
+              <span className="text-ink-secondary">Recent orders (up to 30)</span>
               <span className="font-mono tabular-nums text-ink">{ordersStatus === "ready" ? orders.length : "—"}</span>
             </div>
             <div className="flex justify-between border-b border-hairline pb-2">
               <span className="text-ink-secondary">Terms Accepted</span>
               <span className="text-xs text-ink">
-                {bootstrap.user.acceptedTermsAt
+                {currentTermsAccepted && bootstrap.user.acceptedTermsAt
                   ? new Date(bootstrap.user.acceptedTermsAt).toLocaleDateString()
-                  : "Not yet"}
+                  : "Current terms not accepted"}
               </span>
             </div>
             <div className="rounded-lg border border-hairline bg-subtle p-3 text-xs text-ink-secondary">
               <p className="font-semibold text-ink">
                 Terms v{bootstrap.brand.termsVersion}
               </p>
-              <p className="mt-1 whitespace-pre-line">{bootstrap.brand.termsText}</p>
+              <p className="mt-1 whitespace-pre-line [overflow-wrap:anywhere]">{bootstrap.brand.termsText}</p>
             </div>
           </div>
         </DialogContent>

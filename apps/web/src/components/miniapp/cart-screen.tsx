@@ -13,7 +13,7 @@ export function CartScreen({ cart, bootstrap, busy, checkoutHeld, onQuantity, on
   const liveSupplier = bootstrap.flags.isLiveSupplierMode;
   const singleInvalid = liveSupplier && (cart.items.length !== 1 || cart.totalQuantity !== 1);
   const canCheckout = bootstrap.flags.livePaymentsEnabled || bootstrap.flags.canDevSimulatePayment;
-  const accepted = Boolean(bootstrap.user.acceptedTermsAt);
+  const accepted = Boolean(bootstrap.user.acceptedTermsAt && bootstrap.user.acceptedTermsVersion === bootstrap.brand.termsVersion);
   const unavailable = cart.hasUnavailable || cart.items.some((i) => !i.available || i.deliveryMode === "UNKNOWN");
   return (
     <section aria-labelledby="cart-heading" className="min-w-0 space-y-4">
