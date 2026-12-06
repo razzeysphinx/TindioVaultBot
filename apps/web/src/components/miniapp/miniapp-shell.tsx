@@ -424,7 +424,7 @@ export function MiniAppShell() {
 
   if (loading) {
     return (
-      <div className="tg-miniapp-shell min-h-screen bg-canvas px-4 py-6">
+      <div className="tg-miniapp-shell tv-store-viewport bg-canvas px-4 py-6" role="status" aria-label="Loading storefront"><span className="sr-only">Loading storefront</span>
         <div className="mx-auto max-w-2xl space-y-4">
           <Skeleton className="h-14 w-full" />
           <Skeleton className="h-28 w-full" />
@@ -439,7 +439,7 @@ export function MiniAppShell() {
 
   if (error || !bootstrap) {
     return (
-      <div className="tg-miniapp-shell flex min-h-screen items-center justify-center bg-canvas px-4">
+      <div className="tg-miniapp-shell tv-store-viewport flex items-center justify-center bg-canvas px-4">
         <Card className="w-full max-w-md">
           <CardContent className="space-y-4 p-6 text-center">
             <AlertCircle className="mx-auto h-10 w-10 text-danger" />
@@ -456,9 +456,9 @@ export function MiniAppShell() {
   }
 
   return (
-    <div className="tg-miniapp-shell min-h-screen bg-canvas pb-24 text-ink">
+    <div className="tg-miniapp-shell tv-store-viewport tv-store-shell bg-canvas text-ink">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-hairline bg-surface/95 backdrop-blur-sm">
+      <header className="tv-store-header sticky top-0 z-30 border-b border-hairline bg-surface">
         <div className="mx-auto flex max-w-2xl items-center justify-between gap-3 px-4 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-hairline bg-subtle text-accent">
@@ -478,7 +478,7 @@ export function MiniAppShell() {
             type="button"
             onClick={() => setShowProfileModal(true)}
             aria-label="Open customer profile"
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-hairline bg-subtle px-3 text-xs font-medium text-ink hover:bg-slate-200/70"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-hairline bg-subtle px-3 text-xs font-medium text-ink hover:bg-[var(--accent-soft)]"
           >
             <UserIcon className="h-4 w-4 text-ink-secondary" />
             <span className="max-w-[90px] truncate">
@@ -489,7 +489,7 @@ export function MiniAppShell() {
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-2xl space-y-5 px-4 pt-5">
+      <main className="tv-store-main mx-auto max-w-2xl space-y-5 px-4 pt-5">
         {banner && (
           <div
             role="status"
@@ -497,8 +497,8 @@ export function MiniAppShell() {
             className={cn(
               "flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm",
               banner.type === "success"
-                ? "border-emerald-200 bg-verified-bg text-verified"
-                : "border-rose-200 bg-danger-bg text-danger"
+                ? "border-[var(--status-verified-border)] bg-verified-bg text-verified"
+                : "border-[var(--status-danger-border)] bg-danger-bg text-danger"
             )}
           >
             <div className="flex items-center gap-2">
@@ -629,7 +629,7 @@ export function MiniAppShell() {
                   className={cn(
                     "min-h-[38px] rounded-lg border px-3 text-xs font-semibold transition-colors",
                     selectedCategory === ""
-                      ? "border-accent bg-teal-50 text-accent"
+                      ? "border-accent bg-[var(--accent-soft)] text-accent"
                       : "border-hairline bg-subtle text-ink-secondary"
                   )}
                 >
@@ -643,7 +643,7 @@ export function MiniAppShell() {
                     className={cn(
                       "min-h-[38px] rounded-lg border px-3 text-xs font-semibold transition-colors",
                       selectedCategory === cat.slug
-                        ? "border-accent bg-teal-50 text-accent"
+                        ? "border-accent bg-[var(--accent-soft)] text-accent"
                         : "border-hairline bg-subtle text-ink-secondary"
                     )}
                   >
@@ -811,7 +811,7 @@ export function MiniAppShell() {
                     </div>
 
                     {!bootstrap.user.acceptedTermsAt && (
-                      <div className="rounded-lg border border-amber-200 bg-stars-bg p-3 text-xs text-stars">
+                      <div className="rounded-lg border border-[var(--status-stars-border)] bg-stars-bg p-3 text-xs text-stars">
                         <p className="font-semibold">Terms & Conditions Required</p>
                         <p className="mt-1">
                           Accept digital delivery and refund terms (v{bootstrap.brand.termsVersion})
@@ -1089,7 +1089,7 @@ export function MiniAppShell() {
       {/* Bottom Tab Navigation */}
       <nav
         aria-label="Storefront navigation"
-        className="fixed bottom-0 left-0 right-0 z-30 border-t border-hairline bg-surface/95 backdrop-blur-sm"
+        className="tv-store-nav fixed bottom-0 left-0 right-0 z-30 border-t border-hairline bg-surface"
       >
         <div className="mx-auto grid max-w-2xl grid-cols-5">
           {(
@@ -1112,13 +1112,14 @@ export function MiniAppShell() {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
+                aria-current={active ? "page" : undefined}
                 className={cn(
                   "flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-semibold transition-colors",
                   active ? "text-accent" : "text-ink-muted hover:text-ink"
                 )}
               >
-                <Icon className="h-5 w-5" />
-                <span className="truncate">{item.label}</span>
+                <Icon aria-hidden="true" className="h-5 w-5 shrink-0" />
+                <span className="max-w-full truncate">{item.label}</span>
               </button>
             );
           })}
@@ -1251,7 +1252,7 @@ export function MiniAppShell() {
         {pendingPreviewOrder && (
           <DialogContent title={`Order ${pendingPreviewOrder.orderNumber}`}>
             <div className="space-y-4">
-              <div className="rounded-xl border border-amber-200 bg-stars-bg p-4 text-xs text-stars">
+              <div className="rounded-xl border border-[var(--status-stars-border)] bg-stars-bg p-4 text-xs text-stars">
                 <p className="font-semibold">Live Payments Guard Active</p>
                 <p className="mt-1 leading-relaxed">{pendingPreviewOrder.message}</p>
               </div>
@@ -1387,14 +1388,14 @@ function ProductCard({
   onAddToCart: () => void;
 }) {
   return (
-    <Card className="flex flex-col justify-between transition-colors hover:border-slate-300">
+    <Card className="flex flex-col justify-between transition-colors hover:border-[var(--accent-border)]">
       <CardContent className="flex h-full flex-col justify-between gap-3 p-4">
         <div>
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-mono text-[11px] font-medium uppercase text-ink-muted">
               {product.category.name}
             </span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <Badge variant={product.deliveryMode === "MANUAL" ? "stars" : "neutral"}>
                 {product.deliveryMode === "MANUAL" ? "Manual" : "Instant"}
               </Badge>
@@ -1410,14 +1411,14 @@ function ProductCard({
           <button
             type="button"
             onClick={onSelect}
-            className="mt-2 block text-left text-sm font-semibold text-ink hover:text-accent"
+            className="mt-2 block min-h-[44px] break-words text-left text-sm font-semibold text-ink hover:text-accent"
           >
             {product.title}
           </button>
           <p className="mt-1 line-clamp-2 text-xs text-ink-secondary">{product.shortDescription}</p>
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-hairline pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
           <span className="font-mono text-sm font-semibold text-ink tabular-nums">
             ⭐ {formatXtr(product.sellingPriceXtr)}
           </span>

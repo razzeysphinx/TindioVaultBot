@@ -20,16 +20,16 @@ TindioVault sells verified digital products and credentials. The interface shoul
 - `--bg-subtle`: `#f1f5f9` (Recessed segmented tracks, table headers)
 - `--text-primary`: `#0f172a` (Slate 900 — >= 12:1 contrast on white)
 - `--text-secondary`: `#475569` (Slate 600 — >= 7:1 contrast on white)
-- `--text-muted`: `#64748b` (Slate 500 — >= 4.6:1 contrast on white)
-- `--border`: `#e2e8f0` (1px crisp hairline)
+- `--text-muted`: `#526176` (Slate 600+ — >= 5.9:1 contrast on white)
+- `--border`: `#dce3e8` (1px crisp hairline)
 - `--accent-primary`: `#0f766e` (Deep Teal / Patina — authoritative financial primary, >= 5.4:1 with white text)
 - `--accent-primary-hover`: `#0d625b`
 - `--status-verified`: `#047857` / bg `#ecfdf5` (Emerald — fulfilled, verified resale, active)
-- `--status-stars`: `#b45309` / bg `#fffbeb` (Amber Gold — Telegram Stars `XTR` badges, pending reconciliation, low-stock warning; never use low-contrast yellow text on white)
+- `--status-stars`: `#92400e` / bg `#fffbeb` (Amber Gold — Telegram Stars `XTR` badges, pending reconciliation, low-stock warning; high-contrast on `#fffbeb` and `#ffffff`)
 - `--status-danger`: `#be123c` / bg `#fff1f2` (Crimson/Vermilion — failed order, blocked, outage, unauthorized)
 
-### Telegram Mini App (Telegram Theme-Adaptive Mobile-First Storefront)
-The Mini App consumes Telegram WebApp CSS variables (`--tg-theme-bg-color`, `--tg-theme-secondary-bg-color`, `--tg-theme-text-color`, `--tg-theme-hint-color`, `--tg-theme-button-color`, `--tg-theme-button-text-color`, `--tg-theme-section-bg-color`) with safe high-contrast fallbacks matching the Vault Paper & Graphite palette (both light and Telegram dark themes supported automatically).
+### Telegram Mini App (Scheme-Adaptive Controlled Storefront)
+The Mini App selects between controlled high-contrast light and dark Vault Paper palettes driven by Telegram WebApp `colorScheme` and `themeChanged` events (falling back to OS `prefers-color-scheme` outside Telegram), rather than mixing arbitrary custom host `--tg-theme-*` foreground/background hues that may fail contrast.
 
 ## 3. Typography & Hierarchy
 
@@ -46,7 +46,7 @@ The Mini App consumes Telegram WebApp CSS variables (`--tg-theme-bg-color`, `--t
 
 ## 4. Layout, Spacing & Touch Discipline
 
-- **Minimum Tap Target:** `44px × 44px` on every interactive button, chip, nav item, and quantity stepper in the Mini App and mobile Admin drawer (`>= 8px` gap between adjacent targets).
+- **Minimum Tap Target:** Shared mobile interactive controls (`Button`, `Input`, `Select`, dialog Close, bottom nav items, ProductCard title link) enforce `>= 44px` height on mobile viewports (`>= 8px` gap between adjacent targets); remaining bespoke mini-app controls (cart steppers/filter chips) are tracked for subsequent phases.
 - **Equal Content Edges:** `16px` horizontal gutter on mobile (`390px`), `24px` on tablet (`768px`), `32px` max-width `1360px` container on desktop (`1280px+`).
 - **Mini App Bottom Navigation:** Sticky safe-area-aware bottom tab bar (`Home`, `Catalog`, `Cart`, `Orders`, `Support`) with live cart badge and zero horizontal overflow.
 - **Admin Navigation:** Collapsible responsive sidebar on desktop (`>= 1024px`) transitioning cleanly to a slide-over drawer on tablet/mobile (`390px`/`768px`). Tables wrap inside horizontal scroll regions or responsive stacked rows on narrow viewports so the page itself never overflows horizontally.
@@ -69,4 +69,12 @@ Every data-driven screen in both Mini App and Admin Dashboard MUST implement all
 - WCAG 2.1 AA contrast (`>= 4.5:1` normal text, `>= 3:1` large text/UI icons).
 - Visible focus ring (`2px solid var(--accent-primary)` with `2px` offset) on keyboard focus.
 - Proper `<button>` / `<a>` semantics, `aria-label` on icon-only controls, `aria-live="polite"` on cart/status updates, and `alt` attributes on media.
-- All views verified via headless Chromium at `390×844` (mobile), `768×1024` (tablet), and `1280×800` / `1440×900` (desktop).
+- Mini App layout verified via headless Chromium across `320px–1440px` (`320, 375, 390, 430, 768, 1024, 1280, 1440`) in light and dark schemes; Admin verified across `390×844`, `768×1024`, and `1280×800` (expanding Admin widths and performing real Telegram client WebView testing are tracked in later phases).
+
+## 7. Phase 01 implementation decisions (2026-12-06)
+
+- The Mini App frame owns the palette; Telegram `colorScheme` and `themeChanged` select light/dark Vault Paper variants. Outside Telegram, OS preference is the fallback. Arbitrary custom host hues are not mixed into semantic text/background pairs in this phase. Admin remains light. `globals.css` is the canonical actual color values; the light muted text token is `#526176` and Stars text is `#92400e`.
+- Radix dialogs within the Mini App mount into its theme scope. Admin dialogs still mount into the normal document. Preserve keyboard and screen-reader semantics, visible focus, Escape and focus restoration. Dialogs must fit within the available viewport and safe areas.
+- CSS safe-area values account for Telegram system/content and native browser insets; fixed navigation reserves equivalent bottom space. Verify on actual mobile clients, not only browser simulation. Global horizontal overflow is no longer hidden to conceal layout defects.
+- Use semantic text/background/border colors for status, skeletons and selected filters. Use sentence-case badges; no color-only statuses. Shared mobile interactive controls are at least 44px tall; desktop admin may use denser controls when appropriate. Reduced-motion preference disables nonessential animation.
+- No new fonts, icon packages, images, backend calls or business rules in Phase 01. Checkout, supplier contracts and authenticated delivery remain unchanged. Public website, auth/bootstrap orchestration, product discovery, payment UI and admin workflows are subsequent phases.

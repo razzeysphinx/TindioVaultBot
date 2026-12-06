@@ -8,30 +8,75 @@
   --bg-subtle: #f1f5f9;
   --text-primary: #0f172a;
   --text-secondary: #475569;
-  --text-muted: #64748b;
-  --border: #e2e8f0;
+  --text-muted: #526176;
+  --border: #dce3e8;
   --accent-primary: #0f766e;
   --accent-primary-hover: #0d625b;
   --accent-text: #ffffff;
+  --accent-soft: #e0f2f1;
+  --accent-border: #98c9c3;
   --status-verified: #047857;
   --status-verified-bg: #ecfdf5;
-  --status-stars: #b45309;
+  --status-verified-border: #a7f3d0;
+  --status-stars: #92400e;
   --status-stars-bg: #fffbeb;
+  --status-stars-border: #fcd34d;
   --status-danger: #be123c;
   --status-danger-bg: #fff1f2;
+  --status-danger-border: #fecdd3;
+  --danger-action: #be123c;
+  --danger-action-text: #ffffff;
+  --skeleton: #e2e8f0;
+  --overlay: rgb(15 23 42 / 0.56);
+  --tv-radius: 10px;
+  --tv-safe-top: 0px;
+  --tv-safe-bottom: 0px;
+  --tv-safe-left: 0px;
+  --tv-safe-right: 0px;
 }
 
-/* Telegram Mini App theme variable bridge with high-contrast fallbacks */
-.tg-miniapp-shell {
-  --bg-canvas: var(--tg-theme-secondary-bg-color, #f8fafc);
-  --bg-surface: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #ffffff));
-  --bg-subtle: var(--tg-theme-secondary-bg-color, #f1f5f9);
-  --text-primary: var(--tg-theme-text-color, #0f172a);
-  --text-secondary: var(--tg-theme-subtitle-text-color, #475569);
-  --text-muted: var(--tg-theme-hint-color, #64748b);
-  --accent-primary: var(--tg-theme-button-color, #0f766e);
-  --accent-text: var(--tg-theme-button-text-color, #ffffff);
-  --border: rgba(15, 23, 42, 0.12);
+/* Scope controlled brand palettes to the Mini App route; admin remains light.
+   Telegram colorScheme chooses a palette. We intentionally do not mix arbitrary
+   user-provided theme foregrounds/backgrounds, which may fail contrast. */
+.tv-miniapp-frame {
+  color-scheme: light;
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  min-height: 100vh;
+  min-height: 100dvh;
+  --tv-safe-top: max(env(safe-area-inset-top, 0px), calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)));
+  --tv-safe-bottom: max(env(safe-area-inset-bottom, 0px), calc(var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)));
+  --tv-safe-left: max(env(safe-area-inset-left, 0px), calc(var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px)));
+  --tv-safe-right: max(env(safe-area-inset-right, 0px), calc(var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)));
+}
+
+.tv-miniapp-frame[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #0c141b;
+  --bg-surface: #14212b;
+  --bg-subtle: #1d2c37;
+  --text-primary: #f1f5f9;
+  --text-secondary: #c1cbd5;
+  --text-muted: #a8b6c4;
+  --border: #344655;
+  --accent-primary: #65d9c9;
+  --accent-primary-hover: #91e5d8;
+  --accent-text: #102822;
+  --accent-soft: #183c3a;
+  --accent-border: #37766e;
+  --status-verified: #86efac;
+  --status-verified-bg: #143322;
+  --status-verified-border: #326a48;
+  --status-stars: #fcd34d;
+  --status-stars-bg: #392c16;
+  --status-stars-border: #705a28;
+  --status-danger: #fda4af;
+  --status-danger-bg: #3c202b;
+  --status-danger-border: #784352;
+  --danger-action: #be123c;
+  --danger-action-text: #ffffff;
+  --skeleton: #30414e;
+  --overlay: rgb(0 0 0 / 0.68);
 }
 
 html,
@@ -39,14 +84,69 @@ body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
+/* Do not globally hide overflow: real overflow should be visible in regression
+   tests. Wide admin tables retain their own scroll containers. */
+.tabular-nums { font-variant-numeric: tabular-nums; }
 
 *:focus-visible {
   outline: 2px solid var(--accent-primary);
   outline-offset: 2px;
+}
+
+.tv-store-viewport {
+  min-height: 100vh;
+  min-height: var(--tg-viewport-stable-height, 100dvh);
+}
+
+.tv-store-shell { padding-bottom: calc(84px + var(--tv-safe-bottom)); }
+.tv-store-header {
+  padding-top: var(--tv-safe-top);
+  padding-left: var(--tv-safe-left);
+  padding-right: var(--tv-safe-right);
+}
+.tv-store-main {
+  padding-left: max(16px, var(--tv-safe-left));
+  padding-right: max(16px, var(--tv-safe-right));
+}
+.tv-store-nav {
+  padding-bottom: var(--tv-safe-bottom);
+  padding-left: var(--tv-safe-left);
+  padding-right: var(--tv-safe-right);
+}
+.tv-store-nav button[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+  box-shadow: inset 0 2px 0 var(--accent-primary);
+}
+.tv-miniapp-frame .tv-button { min-height: 44px; }
+.tv-miniapp-frame :is(button, a, input, select, textarea) {
+  scroll-margin-top: calc(80px + var(--tv-safe-top));
+  scroll-margin-bottom: calc(84px + var(--tv-safe-bottom));
+}
+
+.tv-dialog {
+  max-width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(90vh - var(--tv-safe-top) - var(--tv-safe-bottom));
+  max-height: calc(min(90dvh, var(--tg-viewport-stable-height, 100dvh)) - var(--tv-safe-top) - var(--tv-safe-bottom));
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.tv-dialog :is(pre, code) { overflow-wrap: anywhere; }
+.tv-dialog pre { white-space: pre-wrap; }
+
+@media (max-width: 767px) {
+  .tv-dialog {
+    max-width: calc(100vw - max(16px, calc(var(--tv-safe-left) + var(--tv-safe-right))));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-miniapp-frame *, .tv-miniapp-frame *::before, .tv-miniapp-frame *::after,
+  .tv-dialog *, .tv-dialog *::before, .tv-dialog *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
