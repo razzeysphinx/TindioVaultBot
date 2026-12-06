@@ -68,3 +68,10 @@
 - [x] Harden `apps/web/src/app/api/miniapp/products/route.ts` pagination bounds and add `{ id: "asc" }` tie-breaker in `packages/core/src/services/catalog.service.ts`.
 - [x] Add `tests/e2e/catalog-discovery.e2e.spec.ts` and verify full local build, lint, typecheck, Vitest (`34/34`), and Playwright E2E (`30/30`) suites.
 - [ ] Outstanding launch gates: CI Redis/BullMQ queue integration coverage (skipped on CI runners without Redis, though passing locally with Docker), real Telegram Android/iOS WebView device check, and CI verification on `uiux/04-catalog-discovery`.
+
+## UI/UX Phase 05 — Cart, checkout, and payment feedback
+- [x] Harden `packages/core/src/services/order.service.ts` (`expectedTotalXtr` check throwing `PRICE_CHANGED` across idempotent, new-order, and `P2002` winner paths) and `apps/web/src/app/api/miniapp/checkout/route.ts` (`ORDER_NOT_PAYABLE` 409 guard and clean invoice/generic error messages).
+- [x] Add owner-scoped `GET /api/miniapp/orders/[id]/status` route with `private, no-store` headers and extract `apps/web/src/components/miniapp/checkout-flow.ts` + `cart-screen.tsx`.
+- [x] Integrate idempotent checkout locks, `heldOrder` cross-tab guard, backend status verification (`checkPayment`), explicit terms gating, and preview-dialog guards in `apps/web/src/components/miniapp/miniapp-shell.tsx`.
+- [x] Add `tests/e2e/checkout-experience.e2e.spec.ts` (320px cart layout & stable idempotency key, `PRICE_CHANGED`, private status 404, and all four `openInvoice` callback regressions) and verify `uiux/05-checkout`.
+- [ ] Outstanding launch gates & limitations: GitHub CI runners without Redis still skip the 2 BullMQ/Redis integration tests (passing locally with Docker), live payments and live supplier purchases remain disabled (`false` / `mock`), single-unit live mode stays enforced (`qty = 1`), cross-session cart/pending-checkout state still relies on database orders + manual `My Orders` checks after full app close, automatic Stars/supplier reconciliation stays gated in worker/admin flows, and real Telegram Android/iOS WebView device check (`openInvoice`) remains open.

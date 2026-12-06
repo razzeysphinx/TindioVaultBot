@@ -66,6 +66,13 @@ export interface CreateCheckoutOrderInput {
   items: Array<{ productId: string; quantity: number }>;
   source: OrderSource;
   idempotencyKey?: string;
+  expectedTotalXtr?: number;
+}
+
+function assertExpectedTotal(expected: number | undefined, actual: number): void {
+  if (expected !== undefined && (!Number.isSafeInteger(expected) || expected < 1 || expected !== actual)) {
+    throw new CheckoutValidationError("PRICE_CHANGED", "The price changed. Review your updated total before paying.");
+  }
 }
 
 function generateOrderNumber(): string {
@@ -144,6 +151,7 @@ export async function createCheckoutOrder(
             "Checkout request does not match existing order"
           );
         }
+        assertExpectedTotal(input.expectedTotalXtr, existingByIdem.totalXtr);
         return existingByIdem;
       }
 
@@ -274,6 +282,7 @@ export async function createCheckoutOrder(
         });
       }
 
+      assertExpectedTotal(input.expectedTotalXtr, totalXtr);
       const estimatedGrossUsd = roundMoney(totalXtr * xtrRate, 4);
       const estimatedProfitUsd = roundMoney(estimatedGrossUsd - estimatedSupplierCostUsd, 4);
       const invoicePayload = `tv_inv_${randomBytes(12).toString("hex")}`;
@@ -342,6 +351,7 @@ export async function createCheckoutOrder(
             "Checkout request does not match existing order"
           );
         }
+        assertExpectedTotal(input.expectedTotalXtr, winner.totalXtr);
         return winner;
       }
     }

@@ -19,7 +19,8 @@ const checkoutSchema = z.object({
       })
     )
     .optional(),
-  idempotencyKey: z.string().min(8).max(120).optional()
+  idempotencyKey: z.string().min(8).max(120).optional(),
+  expectedTotalXtr: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional()
 });
 
 export async function POST(req: NextRequest) {
@@ -55,8 +56,13 @@ export async function POST(req: NextRequest) {
       userId: auth.user.id,
       items,
       source: "MINIAPP",
-      idempotencyKey: body.idempotencyKey
+      idempotencyKey: body.idempotencyKey,
+      expectedTotalXtr: body.expectedTotalXtr
     });
+
+    if (order.status !== "AWAITING_PAYMENT" || (order.expiresAt && order.expiresAt.getTime() <= Date.now())) {
+      return jsonError(409, "ORDER_NOT_PAYABLE", "This order can no longer be paid. Check My Orders before starting another purchase.");
+    }
 
     const livePayments = await isLivePaymentsEnabled(prisma);
 
@@ -106,7 +112,7 @@ export async function POST(req: NextRequest) {
       return jsonError(
         502,
         "TELEGRAM_INVOICE_FAILED",
-        tgJson.description ?? "Unable to create Telegram Stars invoice link"
+        "Unable to create Telegram Stars invoice link"
       );
     }
 
@@ -126,6 +132,6 @@ export async function POST(req: NextRequest) {
     if (err instanceof CheckoutValidationError) {
       return jsonError(400, err.code, err.message);
     }
-    return jsonError(400, "CHECKOUT_ERROR", err instanceof Error ? err.message : "Checkout failed");
+    return jsonError(400, "CHECKOUT_ERROR", "Unable to prepare checkout. Check My Orders before trying again.");
   }
 }

@@ -11,9 +11,6 @@ import {
   Receipt,
   RefreshCw,
   ShieldCheck,
-  ShoppingCart,
-  Star,
-  Trash2,
   User as UserIcon
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -29,6 +26,8 @@ import { ResourceState } from "./resource-state";
 import { CatalogScreen } from "./catalog-screen";
 import { StoreHome } from "./store-home";
 import { DEFAULT_CATALOG_FILTERS, type CatalogFilters } from "./catalog-state";
+import { CartScreen } from "./cart-screen";
+import { makeCheckoutKey, openTelegramInvoice, reviewKey, type CheckoutReview, type CheckoutResponse, type OrderPaymentStatus } from "./checkout-flow";
 import type {
   MiniAppCart,
   MiniAppOrder,
@@ -79,6 +78,12 @@ export function MiniAppShell() {
   const [activeProduct, setActiveProduct] = React.useState<MiniAppProduct | null>(null);
   const [detailQty, setDetailQty] = React.useState(1);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
+  const mutationLock = React.useRef(false);
+  const attempt = React.useRef<{ fingerprint: string; key: string } | null>(null);
+  const [heldOrder, setHeldOrder] = React.useState<{ id: string; orderNumber: string } | null>(null);
+  const [paymentNotice, setPaymentNotice] = React.useState<string | null>(null);
+  const [checkingPayment, setCheckingPayment] = React.useState(false);
+  const checkLock = React.useRef(false);
 
   const [pendingPreviewOrder, setPendingPreviewOrder] = React.useState<{
     id: string;
@@ -112,89 +117,135 @@ export function MiniAppShell() {
     setDetailQty(1);
   }
 
-  async function updateCartQty(productId: string, quantity: number) {
+  async function updateCartQty(productId: string, quantity: number): Promise<boolean> {
+    if (mutationLock.current || heldOrder || busyAction) return false;
+    mutationLock.current = true;
     setBusyAction(`cart:${productId}`);
     setBanner(null);
     try {
       const res = await apiFetch<{ cart: MiniAppCart }>("/api/miniapp/cart", {
-        method: "PUT",
-        body: JSON.stringify({ productId, quantity })
+        method: "PUT", body: JSON.stringify({ productId, quantity })
       });
       setCart(res.cart);
-      if (quantity > 0) {
-        setBanner({ type: "success", text: "Cart updated" });
-      }
+      if (quantity > 0) setBanner({ type: "success", text: "Cart updated" });
+      return true;
     } catch (err) {
-      setBanner({
-        type: "error",
-        text: err instanceof Error ? err.message : "Unable to update cart"
-      });
+      setBanner({ type: "error", text: err instanceof Error ? err.message : "Unable to update cart" });
+      return false;
     } finally {
+      mutationLock.current = false;
       setBusyAction(null);
     }
   }
 
   async function handleAcceptTerms() {
+    if (mutationLock.current || busyAction || heldOrder || !bootstrap?.brand.termsText.trim()) return;
+    mutationLock.current = true;
     setBusyAction("terms");
     try {
-      const res = await apiFetch<{ acceptedTermsAt: string }>("/api/miniapp/terms/accept", {
+      const res = await apiFetch<{ acceptedTermsAt: string; acceptedTermsVersion: string }>("/api/miniapp/terms/accept", {
         method: "POST"
       });
       setBootstrap((prev) =>
-        prev ? { ...prev, user: { ...prev.user, acceptedTermsAt: res.acceptedTermsAt } } : prev
+        prev ? { ...prev, user: { ...prev.user, acceptedTermsAt: res.acceptedTermsAt, acceptedTermsVersion: res.acceptedTermsVersion } } : prev
       );
       setBanner({ type: "success", text: "Terms & Conditions accepted" });
     } catch (err) {
       setBanner({ type: "error", text: err instanceof Error ? err.message : "Failed" });
     } finally {
+      mutationLock.current = false;
       setBusyAction(null);
     }
   }
 
+  async function checkPayment(order: { id: string; orderNumber: string }) {
+    if (checkLock.current) return;
+    checkLock.current = true;
+    setCheckingPayment(true);
+    try {
+      const { order: current } = await apiFetch<{ order: OrderPaymentStatus }>(`/api/miniapp/orders/${encodeURIComponent(order.id)}/status`);
+      if (current.paidAt) {
+        setPaymentNotice(`Payment verified for ${current.orderNumber}. Check your order for delivery updates.`);
+        setHeldOrder(null);
+        attempt.current = null;
+      } else if (current.status === "EXPIRED" || current.status === "CANCELLED") {
+        setPaymentNotice(`Order ${current.orderNumber} is ${current.status.toLowerCase()}. Check My Orders before starting again.`);
+        setHeldOrder(null);
+        attempt.current = null;
+      } else {
+        setPaymentNotice(`Payment for ${current.orderNumber} is not verified yet. Do not pay again. Check status or contact support.`);
+        setHeldOrder(order);
+      }
+      await loadAllData();
+    } catch {
+      setPaymentNotice(`Unable to check ${order.orderNumber}. Do not pay again until the order status is confirmed.`);
+      setHeldOrder(order);
+    } finally {
+      checkLock.current = false;
+      setCheckingPayment(false);
+    }
+  }
+
   async function handleCheckout(directItems?: Array<{ productId: string; quantity: number }>) {
+    if (mutationLock.current || busyAction || heldOrder || !bootstrap?.user.acceptedTermsAt || pendingPreviewOrder) return;
+    if (!bootstrap.flags.livePaymentsEnabled && !bootstrap.flags.canDevSimulatePayment) return;
+    if (bootstrap.flags.livePaymentsEnabled && !window.Telegram?.WebApp?.openInvoice) {
+      setBanner({ type: "error", text: "Open the store inside Telegram to pay with Stars." });
+      return;
+    }
+    const review: CheckoutReview = directItems && activeProduct
+      ? { items: directItems, totalXtr: activeProduct.sellingPriceXtr * detailQty }
+      : { items: cart.items.map(i => ({ productId: i.productId, quantity: i.quantity })), totalXtr: cart.totalXtr };
+    if (!review.items.length || !Number.isSafeInteger(review.totalXtr) || review.totalXtr < 1) return;
+    if (!directItems && cart.hasUnavailable) return;
+    if (bootstrap.flags.isLiveSupplierMode && (review.items.length !== 1 || review.items[0]?.quantity !== 1)) return;
+    mutationLock.current = true;
     setBusyAction("checkout");
     setBanner(null);
+    setPaymentNotice(null);
     try {
-      const res = await apiFetch<{
-        paymentMode: "live_invoice" | "dev_preview" | "disabled";
-        invoiceUrl: string | null;
-        message?: string;
-        order: { id: string; orderNumber: string; totalXtr: number };
-      }>("/api/miniapp/checkout", {
-        method: "POST",
-        body: JSON.stringify(directItems ? { items: directItems } : {})
+      const fingerprint = reviewKey(review);
+      // Same unchanged review uses the same server idempotency key after a preparation error/cancel.
+      if (attempt.current?.fingerprint !== fingerprint) attempt.current = { fingerprint, key: makeCheckoutKey() };
+      const res = await apiFetch<CheckoutResponse>("/api/miniapp/checkout", {
+        method: "POST", body: JSON.stringify({ items: review.items, expectedTotalXtr: review.totalXtr, idempotencyKey: attempt.current.key })
       });
-
-      if (res.paymentMode === "live_invoice" && res.invoiceUrl) {
-        window.Telegram?.WebApp?.openInvoice?.(res.invoiceUrl, async (status) => {
-          if (status === "paid") {
-            setBanner({ type: "success", text: `Payment completed for ${res.order.orderNumber}` });
-            await loadAllData();
-            setTab("orders");
-          }
-        });
+      if (res.order.totalXtr !== review.totalXtr) throw new Error("The total changed. Review your order before paying.");
+      setActiveProduct(null);
+      if (res.paymentMode !== "live_invoice") {
+        setPendingPreviewOrder({ id: res.order.id, orderNumber: res.order.orderNumber, totalXtr: res.order.totalXtr,
+          message: res.message ?? "Checkout is paused. No real payment is requested." });
+        return;
+      }
+      const order = { id: res.order.id, orderNumber: res.order.orderNumber };
+      setHeldOrder(order);
+      const tg = window.Telegram?.WebApp;
+      const outcome = res.invoiceUrl && tg?.openInvoice
+        ? await openTelegramInvoice(res.invoiceUrl, (url, cb) => tg.openInvoice!(url, cb)) : "unknown";
+      setTab("orders");
+      if (outcome === "cancelled" || outcome === "failed") {
+        // Keep the idempotency key for a retry of the same review. Do not claim a refund or payment.
+        setHeldOrder(null);
+        setPaymentNotice(outcome === "cancelled" ? "Payment window cancelled. Check My Orders before trying again." : "Telegram reported a payment failure. Check My Orders before trying again.");
+        await loadAllData();
       } else {
-        setPendingPreviewOrder({
-          id: res.order.id,
-          orderNumber: res.order.orderNumber,
-          totalXtr: res.order.totalXtr,
-          message:
-            res.message ??
-            "Live Telegram Stars payments are currently disabled until owner approval."
-        });
+        setPaymentNotice("Checking payment status. Do not pay again while confirmation is pending.");
+        await checkPayment(order);
       }
     } catch (err) {
-      setBanner({
-        type: "error",
-        text: err instanceof Error ? err.message : "Checkout failed"
-      });
+      // No automatic POST retry; the request may have reached the server.
+      setBanner({ type: "error", text: err instanceof Error ? err.message : "Checkout could not be prepared. Check My Orders before retrying." });
+      setActiveProduct(null);
+      await refreshCore();
     } finally {
+      mutationLock.current = false;
       setBusyAction(null);
     }
   }
 
   async function handleDevSimulatePayment() {
-    if (!pendingPreviewOrder) return;
+    if (!pendingPreviewOrder || mutationLock.current || busyAction || !bootstrap?.flags.canDevSimulatePayment) return;
+    mutationLock.current = true;
     setBusyAction("dev-pay");
     try {
       const res = await apiFetch<{ order: MiniAppOrder }>("/api/miniapp/checkout/dev-simulate", {
@@ -202,6 +253,7 @@ export function MiniAppShell() {
         body: JSON.stringify({ orderId: pendingPreviewOrder.id })
       });
       setPendingPreviewOrder(null);
+      attempt.current = null;
       setActiveProduct(null);
       await loadAllData();
       setTab("orders");
@@ -215,6 +267,7 @@ export function MiniAppShell() {
         text: err instanceof Error ? err.message : "Test simulation failed"
       });
     } finally {
+      mutationLock.current = false;
       setBusyAction(null);
     }
   }
@@ -376,6 +429,11 @@ export function MiniAppShell() {
           <p>Store details could not be refreshed. Your submitted order or request may already have been recorded.</p>
           <Button variant="outline" onClick={() => void refreshCore()}>Refresh store details</Button>
         </div>}
+        {paymentNotice && <div role="status" className="space-y-2 rounded-lg border border-hairline bg-surface p-3 text-sm text-ink-secondary">
+          <p>{paymentNotice}</p>
+          {heldOrder ? <Button variant="outline" disabled={checkingPayment || busyAction !== null} onClick={() => { void checkPayment(heldOrder); }}>{checkingPayment ? "Checking…" : "Check payment status"}</Button>
+            : <Button variant="ghost" size="sm" onClick={() => setPaymentNotice(null)}>Dismiss payment notice</Button>}
+        </div>}
         {banner && (
           <div
             role="status"
@@ -407,7 +465,7 @@ export function MiniAppShell() {
 
         {/* HOME TAB */}
         {tab === "home" && (
-          <StoreHome bootstrap={bootstrap} busyAction={busyAction}
+          <StoreHome bootstrap={bootstrap} busyAction={busyAction ?? (heldOrder ? "payment-pending" : null)}
             ordersCount={ordersStatus === "ready" ? orders.length : null}
             onBrowse={browseCatalog} onOrders={() => setTab("orders")}
             onSelect={selectProduct} onAdd={(id) => { void updateCartQty(id, 1); }} />
@@ -415,149 +473,16 @@ export function MiniAppShell() {
         {/* CATALOG TAB */}
         {tab === "catalog" && (
           <CatalogScreen apiFetch={apiFetch} categories={bootstrap.categories}
-            filters={catalogFilters} onFilters={setCatalogFilters} busyAction={busyAction}
+            filters={catalogFilters} onFilters={setCatalogFilters} busyAction={busyAction ?? (heldOrder ? "payment-pending" : null)}
             onSelect={selectProduct} onAdd={(id) => { void updateCartQty(id, 1); }} />
         )}
 
         {/* CART TAB */}
         {tab === "cart" && (
-          <div className="space-y-4">
-            <h2 className="text-lg font-semibold text-ink">Shopping Cart</h2>
-            {cart.items.length === 0 ? (
-              <Card>
-                <CardContent className="py-10 text-center">
-                  <ShoppingCart className="mx-auto h-9 w-9 text-ink-muted" />
-                  <p className="mt-3 text-sm font-semibold text-ink">Your cart is empty</p>
-                  <p className="mt-1 text-xs text-ink-secondary">
-                    Add verified digital products from the catalog to check out with Stars.
-                  </p>
-                  <Button className="mt-4" onClick={() => setTab("catalog")}>
-                    Browse Catalog
-                  </Button>
-                </CardContent>
-              </Card>
-            ) : (
-              <>
-                <div className="space-y-3">
-                  {cart.items.map((item) => (
-                    <Card key={item.id}>
-                      <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="min-w-0">
-                          <p className="font-semibold text-ink">{item.product.title}</p>
-                          <p className="font-mono text-xs text-ink-muted tabular-nums">
-                            {item.product.sku} · {formatXtr(item.unitPriceXtr)} each
-                          </p>
-                          {!item.available && (
-                            <Badge variant="danger" className="mt-1">
-                              Out of stock / Unavailable
-                            </Badge>
-                          )}
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 sm:justify-end">
-                          <div className="flex items-center gap-1 rounded-lg border border-hairline bg-subtle p-1">
-                            <button
-                              type="button"
-                              aria-label={`Decrease quantity for ${item.product.title}`}
-                              onClick={() => updateCartQty(item.productId, item.quantity - 1)}
-                              className="inline-flex h-10 w-10 items-center justify-center rounded-md hover:bg-surface"
-                            >
-                              <Minus className="h-4 w-4" />
-                            </button>
-                            <span className="min-w-[28px] text-center font-mono text-sm font-semibold tabular-nums">
-                              {item.quantity}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={`Increase quantity for ${item.product.title}`}
-                              disabled={
-                                bootstrap.flags.isLiveSupplierMode
-                                  ? item.quantity >= 1
-                                  : !item.stockUnlimited && item.quantity >= item.stock
-                              }
-                              onClick={() => updateCartQty(item.productId, item.quantity + 1)}
-                              className="inline-flex h-10 w-10 items-center justify-center rounded-md hover:bg-surface disabled:opacity-40"
-                            >
-                              <Plus className="h-4 w-4" />
-                            </button>
-                          </div>
-
-                          <div className="text-right">
-                            <p className="font-mono text-sm font-semibold text-ink tabular-nums">
-                              {formatXtr(item.lineTotalXtr)}
-                            </p>
-                          </div>
-
-                          <button
-                            type="button"
-                            aria-label={`Remove ${item.product.title}`}
-                            onClick={() => updateCartQty(item.productId, 0)}
-                            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-hairline text-ink-muted hover:text-danger"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  ))}
-                </div>
-
-                <Card>
-                  <CardContent className="space-y-4 p-5">
-                    <div className="flex items-center justify-between border-b border-hairline pb-3">
-                      <span className="text-sm text-ink-secondary">Total Settlement</span>
-                      <span className="font-mono text-lg font-semibold text-ink tabular-nums">
-                        ⭐ {formatXtr(cart.totalXtr)}
-                      </span>
-                    </div>
-
-                    {!bootstrap.user.acceptedTermsAt && (
-                      <div className="rounded-lg border border-[var(--status-stars-border)] bg-stars-bg p-3 text-xs text-stars">
-                        <p className="font-semibold">Terms & Conditions Required</p>
-                        <p className="mt-1">
-                          Accept digital delivery and refund terms (v{bootstrap.brand.termsVersion})
-                          before checkout.
-                        </p>
-                        <Button
-                          size="sm"
-                          className="mt-2.5"
-                          disabled={busyAction === "terms"}
-                          onClick={handleAcceptTerms}
-                        >
-                          Accept Terms
-                        </Button>
-                      </div>
-                    )}
-
-                    {bootstrap.flags.isLiveSupplierMode && (
-                      <div className="rounded-lg border border-hairline bg-subtle p-3 text-xs text-ink-secondary">
-                        Initial release supports one item (qty 1) per checkout. Your Telegram{" "}
-                        <span className="font-mono font-semibold text-ink">@username</span> is shared
-                        with the supplier strictly to fulfill your order (never passwords).
-                      </div>
-                    )}
-
-                    <Button
-                      className="w-full"
-                      disabled={
-                        busyAction === "checkout" ||
-                        cart.hasUnavailable ||
-                        !bootstrap.user.acceptedTermsAt ||
-                        (bootstrap.flags.isLiveSupplierMode &&
-                          (cart.items.length !== 1 || cart.totalQuantity !== 1))
-                      }
-                      onClick={() => handleCheckout()}
-                    >
-                      <Star className="h-4 w-4" />
-                      {busyAction === "checkout"
-                        ? "Creating Invoice..."
-                        : `Checkout (${formatXtr(cart.totalXtr)})`}
-                    </Button>
-                  </CardContent>
-                </Card>
-              </>
-            )}
-          </div>
+          <CartScreen cart={cart} bootstrap={bootstrap} busy={busyAction !== null || checkingPayment}
+            checkoutHeld={Boolean(heldOrder)} onQuantity={(id, quantity) => { void updateCartQty(id, quantity); }}
+            onAccept={() => { void handleAcceptTerms(); }} onCheckout={() => { void handleCheckout(); }}
+            onBrowse={() => browseCatalog()} onRefresh={() => { void refreshCore(); }} />
         )}
 
         {/* ORDERS TAB */}
@@ -884,19 +809,19 @@ export function MiniAppShell() {
                 </div>
               )}
 
+              {banner?.type === "error" && <p role="alert" className="text-sm text-danger">{banner.text}</p>}
               <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-2">
                 <Button
                   variant="outline"
-                  disabled={!activeProduct.inStock || activeProduct.deliveryMode === "UNKNOWN" || busyAction !== null}
+                  disabled={!activeProduct.inStock || activeProduct.deliveryMode === "UNKNOWN" || busyAction !== null || Boolean(heldOrder)}
                   onClick={async () => {
-                    await updateCartQty(activeProduct.id, detailQty);
-                    setActiveProduct(null);
+                    if (await updateCartQty(activeProduct.id, detailQty)) setActiveProduct(null);
                   }}
                 >
                   Add to Cart
                 </Button>
                 <Button
-                  disabled={!activeProduct.inStock || activeProduct.deliveryMode === "UNKNOWN" || busyAction !== null || !bootstrap.user.acceptedTermsAt}
+                  disabled={!activeProduct.inStock || activeProduct.deliveryMode === "UNKNOWN" || busyAction !== null || Boolean(heldOrder) || !bootstrap.user.acceptedTermsAt || (!bootstrap.flags.livePaymentsEnabled && !bootstrap.flags.canDevSimulatePayment)}
                   onClick={() => { void handleCheckout([{ productId: activeProduct.id, quantity: detailQty }]); }}
                 >
                   Buy with Stars
@@ -913,7 +838,7 @@ export function MiniAppShell() {
       {/* Preview / Non-Live Payment Dialog */}
       <Dialog
         open={Boolean(pendingPreviewOrder)}
-        onOpenChange={(o) => !o && setPendingPreviewOrder(null)}
+        onOpenChange={(o) => { if (!o && busyAction !== "dev-pay") setPendingPreviewOrder(null); }}
       >
         {pendingPreviewOrder && (
           <DialogContent title={`Order ${pendingPreviewOrder.orderNumber}`}>

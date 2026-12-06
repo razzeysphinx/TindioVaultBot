@@ -92,3 +92,8 @@ Every data-driven screen in both Mini App and Admin Dashboard MUST implement all
 - Catalog uses visible search, category controls with `aria-pressed`, stock filter, sort, server-driven result count and Previous/Next. Changing filters resets page to 1. Preserve filters across tab changes; entering via a home category resets other filters. No stale rows under a new query. Errors retry the same request, and empty results provide recovery actions.
 - Product cards use title as the details action, visible XTR price, explicit delivery and inventory facts, one Add action and 44px touch targets. No unsupported logos, product imagery, artificial ratings or discounts.
 - Product detail prioritizes price, delivery type, stock, description, redemption and warranty. Never accept terms on the customer's behalf. Keep payment and supplier flags untouched.
+
+## Phase 05 — Cart, checkout, and payment feedback
+- Cart separates line-item management (`44x44px` steppers/remove buttons, explicit delivery badges) from the order summary (exact unit/total Stars calculations, single-unit live limit, inline Terms acceptance scroll box with visible `Accept Terms` button when unaccepted, and primary `Checkout` CTA).
+- Payment feedback stays neutral until backend proof: client `openInvoice` outcomes (`paid`, `pending`, `cancelled`, `failed`, `unknown`) never claim verification; `cancelled`/`failed` unlock retries using the same idempotency key for the unchanged review, while uncertain/pending checkouts hold further checkout actions behind explicit status polling (`GET /api/miniapp/orders/[id]/status`).
+- Checkout alerts are specific and actionable (directing customers to `My Orders`, cart retry, or support) and never invent or promise delivery timelines.
