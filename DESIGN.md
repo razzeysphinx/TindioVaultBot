@@ -84,3 +84,6 @@ Every data-driven screen in both Mini App and Admin Dashboard MUST implement all
 - Native bot: Open Store (HTTPS Mini App) first when configured; Products, My Orders, Support and Terms remain directly available. Search and Categories live in the product browser. Keep all legacy callback handlers compatible.
 - Search pagination must preserve the filter; callbacks fit 64 UTF-8 bytes. Long terms receive a refine action. /cancel cancels pending input only, not orders or payments.
 - Keep admin access authenticated and discreet. Checkout remains in Telegram; no external payment mechanism added.
+
+## Phase 03 — Mini App session and navigation architecture
+- Phase 03: authenticate only after SDK readiness or explicit dev-only fallback. Storefront bootstrap is independent of orders/support. Use local loading/error/retry states, never fake zero counts, and preserve existing navigation labels. Session data remains in memory.

@@ -53,3 +53,11 @@
 - [x] Native menu, search pagination and cancel behavior verified.
 - [x] Eight-width screenshots, keyboard and legacy bot/payment regression results recorded.
 - [ ] Code reviewed and pushed for lead engineer acceptance.
+
+## UI/UX Phase 03 — Mini App session and navigation architecture
+- [x] Implement SDK readiness context (`sdk-state.ts`) and propagate readiness/timeout fallback in `miniapp-frame.tsx`.
+- [x] Extract authenticated request and session initialization hook (`use-miniapp-data.ts`) with in-memory token retention and localized `useRemoteList` fetching.
+- [x] Extract lazy orders/support state UI (`resource-state.tsx`) and shared accessible bottom bar (`store-navigation.tsx`).
+- [x] Patch `miniapp-shell.tsx` to decouple bootstrap from `/orders` and `/support`, remove fake zero counts, and fix `Retry Connection` / localized retries.
+- [x] Verify Phase 03 browser E2E tests (`miniapp-architecture.e2e.spec.ts`), full Playwright suite, unit/integration suite, production build, and mock screenshots (`390px` & `1440px`).
+- [ ] Real Telegram Android/iOS WebView device check and lead engineer acceptance pending push/CI review.

@@ -5,9 +5,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Copy,
-  Home,
   KeyRound,
-  LifeBuoy,
   Minus,
   Package,
   Plus,
@@ -27,8 +25,10 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn, formatXtr } from "@/lib/utils";
+import { useMiniAppData } from "./use-miniapp-data";
+import { StoreNavigation, type MiniTab } from "./store-navigation";
+import { ResourceState } from "./resource-state";
 import type {
-  MiniAppBootstrap,
   MiniAppCart,
   MiniAppOrder,
   MiniAppProduct,
@@ -49,7 +49,7 @@ declare global {
   }
 }
 
-type MiniTab = "home" | "catalog" | "cart" | "orders" | "support";
+
 
 const STATUS_BADGE_MAP: Record<string, "verified" | "stars" | "danger" | "neutral" | "accent"> = {
   FULFILLED: "verified",
@@ -64,24 +64,12 @@ const STATUS_BADGE_MAP: Record<string, "verified" | "stars" | "danger" | "neutra
 };
 
 export function MiniAppShell() {
-  const [initData, setInitData] = React.useState<string>("");
   const [tab, setTab] = React.useState<MiniTab>("home");
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
-  const [banner, setBanner] = React.useState<{ type: "success" | "error"; text: string } | null>(
-    null
-  );
-
-  const [bootstrap, setBootstrap] = React.useState<MiniAppBootstrap | null>(null);
-  const [products, setProducts] = React.useState<MiniAppProduct[]>([]);
-  const [cart, setCart] = React.useState<MiniAppCart>({
-    items: [],
-    totalXtr: 0,
-    totalQuantity: 0,
-    hasUnavailable: false
-  });
-  const [orders, setOrders] = React.useState<MiniAppOrder[]>([]);
-  const [tickets, setTickets] = React.useState<MiniAppTicket[]>([]);
+  const [showProfileModal, setShowProfileModal] = React.useState(false);
+  const [banner, setBanner] = React.useState<{ type: "success" | "error"; text: string } | null>(null);
+  const { initData, loading, error, retryConnection, refreshError, refreshCore, apiFetch,
+    bootstrap, setBootstrap, products, setProducts, cart, setCart,
+    orders, ordersStatus, refreshOrders, tickets, ticketsStatus, refreshTickets, loadAllData } = useMiniAppData(tab, showProfileModal);
 
   // Catalog filters
   const [selectedCategory, setSelectedCategory] = React.useState<string>("");
@@ -111,94 +99,10 @@ export function MiniAppShell() {
   const [refundOrder, setRefundOrder] = React.useState<MiniAppOrder | null>(null);
   const [refundReason, setRefundReason] = React.useState("");
 
-  const [showProfileModal, setShowProfileModal] = React.useState(false);
-
   // Support form
   const [ticketCategory, setTicketCategory] = React.useState("GENERAL");
   const [ticketSubject, setTicketSubject] = React.useState("");
   const [ticketMessage, setTicketMessage] = React.useState("");
-
-  const apiFetch = React.useCallback(
-    async <T,>(url: string, init?: RequestInit, overrideInitData?: string): Promise<T> => {
-      const token = overrideInitData ?? initData;
-      const res = await fetch(url, {
-        ...init,
-        headers: {
-          "Content-Type": "application/json",
-          "X-Telegram-Init-Data": token,
-          ...(init?.headers ?? {})
-        }
-      });
-      const json = (await res.json()) as T & {
-        ok?: boolean;
-        error?: { code: string; message: string };
-      };
-      if (!res.ok) {
-        throw new Error(json.error?.message ?? `Request failed (${res.status})`);
-      }
-      return json;
-    },
-    [initData]
-  );
-
-  const loadAllData = React.useCallback(async (signedInitData: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const boot = await apiFetch<MiniAppBootstrap>("/api/miniapp/bootstrap", undefined, signedInitData);
-      setBootstrap(boot);
-      setProducts(boot.products);
-      setCart(boot.cart);
-
-      const [ordersRes, ticketsRes] = await Promise.all([
-        apiFetch<{ orders: MiniAppOrder[] }>("/api/miniapp/orders", undefined, signedInitData),
-        apiFetch<{ tickets: MiniAppTicket[] }>("/api/miniapp/support", undefined, signedInitData)
-      ]);
-      setOrders(ordersRes.orders);
-      setTickets(ticketsRes.tickets);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load storefront");
-    } finally {
-      setLoading(false);
-    }
-  }, [apiFetch]);
-
-  React.useEffect(() => {
-    let cancelled = false;
-    async function initSession() {
-      const tg = window.Telegram?.WebApp;
-      if (tg) {
-        tg.ready?.();
-        tg.expand?.();
-      }
-      let rawInit = tg?.initData ?? "";
-      if (!rawInit) {
-        // Non-production dev/E2E fallback obtains a real HMAC-signed initData from the server
-        const devRes = await fetch("/api/miniapp/dev-session", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({})
-        });
-        if (!devRes.ok) {
-          if (!cancelled) {
-            setError("Open TindioVault inside Telegram to authenticate your Mini App session.");
-            setLoading(false);
-          }
-          return;
-        }
-        const devJson = (await devRes.json()) as { initData: string };
-        rawInit = devJson.initData;
-      }
-      if (!cancelled) {
-        setInitData(rawInit);
-        await loadAllData(rawInit);
-      }
-    }
-    initSession();
-    return () => {
-      cancelled = true;
-    };
-  }, [loadAllData]);
 
   // Filtered catalog fetch
   React.useEffect(() => {
@@ -228,7 +132,7 @@ export function MiniAppShell() {
       active = false;
       clearTimeout(timer);
     };
-  }, [apiFetch, inStockOnly, initData, searchQuery, selectedCategory, sortBy, tab]);
+  }, [apiFetch, inStockOnly, initData, searchQuery, selectedCategory, setProducts, sortBy, tab]);
 
   async function updateCartQty(productId: string, quantity: number) {
     setBusyAction(`cart:${productId}`);
@@ -287,7 +191,7 @@ export function MiniAppShell() {
         window.Telegram?.WebApp?.openInvoice?.(res.invoiceUrl, async (status) => {
           if (status === "paid") {
             setBanner({ type: "success", text: `Payment completed for ${res.order.orderNumber}` });
-            await loadAllData(initData);
+            await loadAllData();
             setTab("orders");
           }
         });
@@ -321,7 +225,7 @@ export function MiniAppShell() {
       });
       setPendingPreviewOrder(null);
       setActiveProduct(null);
-      await loadAllData(initData);
+      await loadAllData();
       setTab("orders");
       setBanner({
         type: "success",
@@ -375,7 +279,7 @@ export function MiniAppShell() {
       });
       setRefundOrder(null);
       setRefundReason("");
-      await loadAllData(initData);
+      await loadAllData();
       setBanner({ type: "success", text: "Refund request submitted for operator review" });
     } catch (err) {
       setBanner({
@@ -399,7 +303,7 @@ export function MiniAppShell() {
           message: ticketMessage
         })
       });
-      setTickets((prev) => [res.ticket, ...prev]);
+      void refreshTickets();
       setTicketSubject("");
       setTicketMessage("");
       setBanner({
@@ -445,7 +349,7 @@ export function MiniAppShell() {
             <AlertCircle className="mx-auto h-10 w-10 text-danger" />
             <h1 className="text-lg font-semibold text-ink">Unable to Open Storefront</h1>
             <p className="text-sm text-ink-secondary">{error ?? "Session error"}</p>
-            <Button onClick={() => loadAllData(initData)} className="w-full">
+            <Button onClick={retryConnection} className="w-full">
               <RefreshCw className="h-4 w-4" />
               Retry Connection
             </Button>
@@ -490,6 +394,10 @@ export function MiniAppShell() {
 
       {/* Main Content */}
       <main className="tv-store-main mx-auto max-w-2xl space-y-5 px-4 pt-5">
+        {refreshError && <div role="alert" className="space-y-2 rounded-lg border border-hairline bg-surface p-3 text-sm text-ink-secondary">
+          <p>Store details could not be refreshed. Your submitted order or request may already have been recorded.</p>
+          <Button variant="outline" onClick={() => void refreshCore()}>Refresh store details</Button>
+        </div>}
         {banner && (
           <div
             role="status"
@@ -545,7 +453,7 @@ export function MiniAppShell() {
                 </Button>
                 <Button variant="outline" onClick={() => setTab("orders")}>
                   <Receipt className="h-4 w-4" />
-                  My Orders ({orders.length})
+                  My Orders{ordersStatus === "ready" ? ` (${orders.length})` : ""}
                 </Button>
               </div>
             </section>
@@ -867,14 +775,16 @@ export function MiniAppShell() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => loadAllData(initData)}
+                onClick={() => void refreshOrders()} disabled={ordersStatus === "loading"}
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 Refresh
               </Button>
             </div>
 
-            {orders.length === 0 ? (
+            {ordersStatus !== "ready" ? (
+              <ResourceState status={ordersStatus} name="orders" onRetry={() => void refreshOrders()} />
+            ) : orders.length === 0 ? (
               <Card>
                 <CardContent className="py-10 text-center">
                   <Receipt className="mx-auto h-9 w-9 text-ink-muted" />
@@ -1046,9 +956,11 @@ export function MiniAppShell() {
 
             <div className="space-y-3">
               <h3 className="text-sm font-semibold uppercase tracking-wider text-ink-secondary">
-                Your Tickets ({tickets.length})
+                Your Tickets{ticketsStatus === "ready" ? ` (${tickets.length})` : ""}
               </h3>
-              {tickets.length === 0 ? (
+              {ticketsStatus !== "ready" ? (
+                <ResourceState status={ticketsStatus} name="support tickets" onRetry={() => void refreshTickets()} />
+              ) : tickets.length === 0 ? (
                 <Card>
                   <CardContent className="py-6 text-center text-xs text-ink-muted">
                     No support tickets opened yet.
@@ -1086,45 +998,7 @@ export function MiniAppShell() {
         )}
       </main>
 
-      {/* Bottom Tab Navigation */}
-      <nav
-        aria-label="Storefront navigation"
-        className="tv-store-nav fixed bottom-0 left-0 right-0 z-30 border-t border-hairline bg-surface"
-      >
-        <div className="mx-auto grid max-w-2xl grid-cols-5">
-          {(
-            [
-              { id: "home", label: "Home", icon: Home },
-              { id: "catalog", label: "Catalog", icon: Package },
-              {
-                id: "cart",
-                label: cart.totalQuantity > 0 ? `Cart (${cart.totalQuantity})` : "Cart",
-                icon: ShoppingCart
-              },
-              { id: "orders", label: "Orders", icon: Receipt },
-              { id: "support", label: "Support", icon: LifeBuoy }
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                aria-current={active ? "page" : undefined}
-                className={cn(
-                  "flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-semibold transition-colors",
-                  active ? "text-accent" : "text-ink-muted hover:text-ink"
-                )}
-              >
-                <Icon aria-hidden="true" className="h-5 w-5 shrink-0" />
-                <span className="max-w-full truncate">{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      <StoreNavigation tab={tab} quantity={cart.totalQuantity} onNavigate={setTab} />
 
       {/* Product Detail Dialog */}
       <Dialog open={Boolean(activeProduct)} onOpenChange={(o) => !o && setActiveProduct(null)}>
@@ -1353,7 +1227,7 @@ export function MiniAppShell() {
             </div>
             <div className="flex justify-between border-b border-hairline pb-2">
               <span className="text-ink-secondary">Orders Placed</span>
-              <span className="font-mono tabular-nums text-ink">{orders.length}</span>
+              <span className="font-mono tabular-nums text-ink">{ordersStatus === "ready" ? orders.length : "—"}</span>
             </div>
             <div className="flex justify-between border-b border-hairline pb-2">
               <span className="text-ink-secondary">Terms Accepted</span>

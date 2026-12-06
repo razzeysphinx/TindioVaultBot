@@ -3,6 +3,7 @@
 import * as React from "react";
 import Script from "next/script";
 import { DialogPortalScope } from "@/components/ui/dialog";
+import { MiniAppSdkContext, type SdkState } from "./sdk-state";
 
 type Theme = "light" | "dark";
 type TelegramThemeApi = {
@@ -14,7 +15,17 @@ type TelegramThemeApi = {
 export function MiniAppFrame({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = React.useState<Theme>("light");
   const [container, setContainer] = React.useState<HTMLDivElement | null>(null);
-  const [sdkReady, setSdkReady] = React.useState(false);
+  const [sdkState, setSdkState] = React.useState<SdkState>("loading");
+
+  React.useEffect(() => {
+    // An already injected Telegram SDK (or a deterministic test bridge) can be used immediately.
+    if (window.Telegram?.WebApp?.initData) setSdkState("ready");
+    // Never leave a regular browser on a permanent spinner if the external SDK is blocked.
+    const timer = window.setTimeout(() => {
+      setSdkState((current) => (current === "loading" ? "unavailable" : current));
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   React.useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -33,13 +44,20 @@ export function MiniAppFrame({ children }: { children: React.ReactNode }) {
       else media.removeListener?.(update);
       tg?.offEvent?.("themeChanged", update);
     };
-  }, [sdkReady]);
+  }, [sdkState]);
 
   return (
     <>
-      <Script src="https://telegram.org/js/telegram-web-app.js" strategy="afterInteractive" onReady={() => setSdkReady(true)} />
+      <Script
+        src="https://telegram.org/js/telegram-web-app.js"
+        strategy="afterInteractive"
+        onReady={() => setSdkState("ready")}
+        onError={() => setSdkState((current) => (current === "ready" ? current : "unavailable"))}
+      />
       <div ref={setContainer} className="tv-miniapp-frame" data-theme={theme} data-testid="miniapp-frame">
-        <DialogPortalScope container={container}>{children}</DialogPortalScope>
+        <MiniAppSdkContext.Provider value={sdkState}>
+          <DialogPortalScope container={container}>{children}</DialogPortalScope>
+        </MiniAppSdkContext.Provider>
       </div>
     </>
   );
