@@ -42,20 +42,31 @@ function isPrivateChat(ctx: Context): boolean {
 
 function buildMainMenuKeyboard(): InlineKeyboard {
   const env = getEnv();
-  const kb = new InlineKeyboard()
-    .text("📦 Products", "cat:all:1")
-    .text("🗂 Categories", "categories")
-    .row()
-    .text("🔍 Search", "search:prompt")
-    .text("🧾 My Orders", "orders:1")
-    .row()
-    .text("🛟 Support", "support:menu")
-    .text("📜 Terms", "terms:view");
-
+  const kb = new InlineKeyboard();
   if (env.NEXT_PUBLIC_MINIAPP_URL.startsWith("https://")) {
-    kb.row().webApp("✨ Open Storefront Mini App", env.NEXT_PUBLIC_MINIAPP_URL);
+    kb.webApp("🛍 Open Store", env.NEXT_PUBLIC_MINIAPP_URL).row();
   }
+  kb.text("📦 Products", "cat:all:1").text("🧾 My Orders", "orders:1").row()
+    .text("🛟 Support", "support:menu").text("📜 Terms", "terms:view");
   return kb;
+}
+
+function buildWelcomeText(brand: string): string {
+  return [
+    `<b>Welcome to ${escapeHtml(brand)}.</b>`,
+    "",
+    "Browse digital products, check delivery options and track your purchases in Telegram.",
+    "",
+    "⚡ Instant delivery · 🤝 Manual delivery",
+    "Pay with Telegram Stars when checkout is available.",
+    "",
+    "Choose where to go below."
+  ].join("\n");
+}
+
+function safeSearchCallback(query: string, page: number): string | null {
+  const data = `find:${page}:${query}`;
+  return Buffer.byteLength(data, "utf8") <= 64 ? data : null;
 }
 
 async function editOrReply(
@@ -113,45 +124,46 @@ async function renderCatalogPage(
   prisma: PrismaClient,
   options: { categorySlug?: string; search?: string; page: number }
 ) {
+  if (!isPrivateChat(ctx)) return;
+  const search = options.search?.trim().slice(0, 200);
+  const page = Number.isSafeInteger(options.page) && options.page > 0 ? Math.min(options.page, 10000) : 1;
   const res = await listPublicProducts(prisma, {
     categorySlug: options.categorySlug,
-    search: options.search,
-    page: options.page,
+    search,
+    page,
     pageSize: 6
   });
-
   const kb = new InlineKeyboard();
   for (const item of res.items) {
-    const deliveryIcon = item.deliveryMode === "MANUAL" ? "🤝" : "⚡";
-    const stockBadge = !item.inStock
-      ? "Out"
-      : item.stockUnlimited
-        ? "Unlimited"
-        : `${item.stock} left`;
-    kb.text(
-      `${deliveryIcon} ${item.title.slice(0, 28)} · ⭐${item.sellingPriceXtr} (${stockBadge})`,
-      `prod:${item.id}:1`
-    ).row();
+    const deliveryIcon = item.deliveryMode === "MANUAL" ? "🤝" : item.deliveryMode === "INSTANT" ? "⚡" : "•";
+    const stock = !item.inStock ? "Out of stock" : item.stockUnlimited ? "Unlimited" : `${item.stock} left`;
+    const titleChars = Array.from(item.title);
+    const title = titleChars.length > 32 ? titleChars.slice(0, 31).join("") + "…" : item.title;
+    kb.text(`${deliveryIcon} ${title} · ⭐${item.sellingPriceXtr} · ${stock}`, `prod:${item.id}:1`).row();
   }
-
   const navPrefix = options.categorySlug ? `cat:slug:${options.categorySlug}` : "cat:all";
-  if (res.page > 1) kb.text("◀ Prev", `${navPrefix}:${res.page - 1}`);
-  if (res.page < res.totalPages) kb.text("Next ▶", `${navPrefix}:${res.page + 1}`);
-  if (res.page > 1 || res.page < res.totalPages) kb.row();
-
+  const pageCallback = (n: number) => {
+    if (search) return safeSearchCallback(search, n);
+    const data = `${navPrefix}:${n}`;
+    return Buffer.byteLength(data, "utf8") <= 64 ? data : null;
+  };
+  const prev = res.page > 1 ? pageCallback(res.page - 1) : null;
+  const next = res.page < res.totalPages ? pageCallback(res.page + 1) : null;
+  if (prev) kb.text("‹ Previous", prev);
+  if (next) kb.text("Next ›", next);
+  if (prev || next) kb.row();
+  kb.text("🔍 Search", "search:prompt").text("🗂 Categories", "categories").row();
+  if (search || options.categorySlug) kb.text("All Products", "cat:all:1").row();
   kb.text("🏠 Main Menu", "menu:home");
-
-  const heading = options.search
-    ? `🔍 <b>Search results for "${escapeHtml(options.search)}"</b>`
-    : options.categorySlug
-      ? `🗂 <b>Category: ${escapeHtml(options.categorySlug)}</b>`
-      : "📦 <b>Verified Digital Catalog</b>";
-
-  const body =
-    res.items.length === 0
-      ? `${heading}\n\nNo authorized products matched your filter.`
-      : `${heading}\n\nShowing page ${res.page} of ${res.totalPages} (${res.total} verified items). Select an item:`;
-
+  const categoryName = options.categorySlug ? res.items[0]?.category.name : undefined;
+  const heading = search ? `<b>Results for “${escapeHtml(search)}”</b>`
+    : categoryName ? `<b>${escapeHtml(categoryName)}</b>` : "<b>Browse products</b>";
+  const paginationUnavailable = res.page < res.totalPages && !next;
+  const body = [heading, "", res.items.length === 0
+    ? "No products found. Try a different search or browse all products."
+    : `${res.total} products · Page ${res.page} of ${res.totalPages}\n⚡ Instant · 🤝 Manual\nSelect a product for details.`,
+    paginationUnavailable ? "Refine your search or use Open Store from the main menu (when available) to see more." : ""
+  ].filter(Boolean).join("\n\n");
   await editOrReply(ctx, body, kb);
 }
 
@@ -190,19 +202,21 @@ async function renderProductDetail(
   } else {
     kb.text("⛔ Currently Out of Stock", "noop").row();
   }
-  kb.text("📦 Products", "cat:all:1").text("🏠 Menu", "menu:home");
+  kb.text("📦 Products", "cat:all:1").text("🔍 Search", "search:prompt").row().text("🏠 Menu", "menu:home");
 
   const lines = [
     `<b>${escapeHtml(product.title)}</b>`,
-    `SKU: <code>${escapeHtml(product.sku)}</code> · ${escapeHtml(product.category.name)}`,
+    escapeHtml(product.category.name),
     "",
     escapeHtml(product.description),
     "",
     `<b>Price:</b> ⭐ ${product.sellingPriceXtr} XTR each`,
     `<b>Delivery:</b> ${
       product.deliveryMode === "MANUAL"
-        ? "🤝 Manual — awaiting supplier processing"
-        : "⚡ Instant — subject to availability"
+        ? "🤝 Manual — additional processing required; track in My Orders"
+        : product.deliveryMode === "INSTANT"
+          ? "⚡ Instant — after verified payment, subject to availability"
+          : "Delivery details unavailable"
     }`,
     `<b>Stock:</b> ${
       product.inStock
@@ -315,13 +329,8 @@ export function createTelegramBot(options?: {
       return;
     }
 
-    const text = [
-      `<b>${escapeHtml(brand)} — Verified Digital Goods Vault</b>`,
-      "",
-      "Browse authorized digital vouchers & software keys, pay with Telegram Stars (XTR), and receive private digital delivery.",
-      "",
-      `<i>Storefront Mini App:</i> ${escapeHtml(env.NEXT_PUBLIC_MINIAPP_URL)}`
-    ].join("\n");
+    if (ctx.from) pendingInputByTelegramId.delete(String(ctx.from.id));
+    const text = buildWelcomeText(brand);
 
     await ctx.reply(text, {
       parse_mode: "HTML",
@@ -331,11 +340,13 @@ export function createTelegramBot(options?: {
 
   bot.callbackQuery("menu:home", async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) return;
+    if (ctx.from) pendingInputByTelegramId.delete(String(ctx.from.id));
     const settings = await prisma.businessSetting.findUnique({ where: { id: "default" } });
     const brand = settings?.brandName ?? env.APP_BRAND_NAME;
     await editOrReply(
       ctx,
-      `<b>${escapeHtml(brand)} — Main Menu</b>\nSelect an option below:`,
+      buildWelcomeText(brand),
       buildMainMenuKeyboard()
     );
   });
@@ -347,10 +358,12 @@ export function createTelegramBot(options?: {
   // 2. Categories & Catalog
   bot.callbackQuery("categories", async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) return;
     const categories = await listPublicCategories(prisma);
     const kb = new InlineKeyboard();
     for (const c of categories) {
-      kb.text(`${c.name} (${c.productCount})`, `cat:slug:${c.slug}:1`).row();
+      const data = `cat:slug:${c.slug}:1`;
+      if (Buffer.byteLength(data, "utf8") <= 64) kb.text(`${c.name} (${c.productCount})`, data).row();
     }
     kb.text("📦 All Products", "cat:all:1").text("🏠 Menu", "menu:home");
 
@@ -371,6 +384,18 @@ export function createTelegramBot(options?: {
   });
 
   // 3. Search
+  bot.callbackQuery(/^find:(\d+):([\s\S]+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) return;
+    await renderCatalogPage(ctx, prisma, { page: Number(ctx.match[1]), search: ctx.match[2] });
+  });
+
+  bot.command("cancel", async (ctx) => {
+    if (!isPrivateChat(ctx)) return;
+    if (ctx.from) pendingInputByTelegramId.delete(String(ctx.from.id));
+    await ctx.reply("Current input cancelled. Your existing orders are unchanged.", { reply_markup: buildMainMenuKeyboard() });
+  });
+
   bot.callbackQuery("search:prompt", async (ctx) => {
     await ctx.answerCallbackQuery();
     if (!isPrivateChat(ctx)) {
@@ -380,7 +405,7 @@ export function createTelegramBot(options?: {
     if (ctx.from) {
       pendingInputByTelegramId.set(String(ctx.from.id), { kind: "search" });
     }
-    await ctx.reply("🔍 Type your search query (product name or SKU):");
+    await ctx.reply("🔍 Send a product name or keyword. Use /cancel to return to the menu.");
   });
 
   bot.command("search", async (ctx) => {
@@ -388,7 +413,7 @@ export function createTelegramBot(options?: {
     const query = ctx.match?.trim();
     if (!query) {
       if (ctx.from) pendingInputByTelegramId.set(String(ctx.from.id), { kind: "search" });
-      await ctx.reply("🔍 Send /search <keyword> or reply with a search term.");
+      await ctx.reply("🔍 Send a product name or keyword. Use /cancel to return to the menu.");
       return;
     }
     await renderCatalogPage(ctx, prisma, { search: query, page: 1 });
@@ -397,6 +422,7 @@ export function createTelegramBot(options?: {
   // 4. Product Details & Checkout
   bot.callbackQuery(/^prod:([^:]+):(\d+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) return;
     await renderProductDetail(ctx, prisma, ctx.match[1]!, Number(ctx.match[2]!));
   });
 

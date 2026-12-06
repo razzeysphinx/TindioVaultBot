@@ -15,6 +15,7 @@ async function main() {
   process.env.ENABLE_LIVE_PAYMENTS = "false";
   process.env.ENABLE_LIVE_SUPPLIER_PURCHASES = "false";
   process.env.SUPPLIER_ADAPTER_MODE = "mock";
+  process.env.TINDIOVAULT_PUBLIC_BOT_USERNAME = "tindiovault_test_bot";
   process.env.QUEUE_MODE = "inline";
   process.env.ADMIN_SEED_EMAIL = "admin@tindiovault.local";
   process.env.ADMIN_SEED_PASSWORD = "ChangeMe!DevOnly123";

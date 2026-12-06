@@ -100,6 +100,79 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     expect(String(calls[1]?.payload.text)).toContain("Telegram Stars Payment Support");
   });
 
+  it("prioritizes the Mini App and retains products, orders, support and terms", async () => {
+    const prior = process.env.NEXT_PUBLIC_MINIAPP_URL;
+    try {
+      process.env.NEXT_PUBLIC_MINIAPP_URL = "https://store.example.invalid/miniapp";
+      resetEnvCache();
+      const { bot, calls } = createHarnessBot();
+      await bot.handleUpdate({
+        update_id: 801,
+        message: {
+          message_id: 801, date: 1,
+          chat: { id: 88901, type: "private", first_name: "Test" },
+          from: { id: 88901, is_bot: false, first_name: "Test" },
+          text: "/start", entities: [{ offset: 0, length: 6, type: "bot_command" }]
+        }
+      });
+      const reply = calls.find(c => c.method === "sendMessage")?.payload;
+      expect(String(reply?.text)).toContain("Welcome to TindioVault");
+      expect(String(reply?.text)).not.toContain("https://store.example.invalid");
+      const keyboard = reply?.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data?: string; web_app?: { url: string } }>> };
+      expect(keyboard.inline_keyboard[0]?.[0]?.web_app?.url).toBe("https://store.example.invalid/miniapp");
+      expect(keyboard.inline_keyboard.flat().map(b => b.callback_data)).toEqual(expect.arrayContaining(["cat:all:1", "orders:1", "support:menu", "terms:view"]));
+    } finally {
+      if (prior === undefined) delete process.env.NEXT_PUBLIC_MINIAPP_URL;
+      else process.env.NEXT_PUBLIC_MINIAPP_URL = prior;
+      resetEnvCache();
+    }
+  });
+
+  it("keeps search queries during pagination and cancels pending text input", async () => {
+    const base = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+    for (let i = 0; i < 7; i++) {
+      await prisma.product.create({ data: {
+        sku: `TV-SEARCH-FIXTURE-${i}`, supplierProductId: `MOCK-SEARCH-FIXTURE-${i}`,
+        categoryId: base.categoryId, slug: `search-fixture-${i}`, title: `NeedleFixture ${i}`,
+        shortDescription: "Search test item", description: "Search test item",
+        supplierCostDecimal: base.supplierCostDecimal, supplierCurrency: base.supplierCurrency,
+        supplierStock: 5, sellingPriceXtr: base.sellingPriceXtr,
+        supplierSource: base.supplierSource, deliveryMode: base.deliveryMode,
+        resaleAuthorized: true, isActive: true
+      } });
+    }
+    const { bot, calls } = createHarnessBot();
+    const chat = { id: 88902, type: "private" as const, first_name: "Test" };
+    const from = { id: 88902, is_bot: false as const, first_name: "Test" };
+    const message = (id: number, text: string): Update => ({
+      update_id: id, message: {
+        message_id: id, date: 1, chat, from, text,
+        ...(text.startsWith("/") ? { entities: [{ offset: 0, length: text.split(" ")[0]!.length, type: "bot_command" as const }] } : {})
+      }
+    });
+    await bot.handleUpdate(message(810, "/search NeedleFixture"));
+    const first = calls.at(-1)?.payload;
+    const keyboard = first?.reply_markup as { inline_keyboard: Array<Array<{ callback_data?: string }>> };
+    const next = keyboard.inline_keyboard.flat().find(b => b.callback_data?.startsWith("find:2:"))?.callback_data;
+    expect(next).toBe("find:2:NeedleFixture");
+    expect(Buffer.byteLength(next!, "utf8")).toBeLessThanOrEqual(64);
+    await bot.handleUpdate({
+      update_id: 811, callback_query: {
+        id: "search-next", from, chat_instance: "test-chat", data: next!,
+        message: { message_id: 810, date: 1, chat, text: "Search results" }
+      }
+    });
+    const second = calls.at(-1)?.payload;
+    expect(String(second?.text)).toContain("Results for “NeedleFixture”");
+    expect(String(second?.text)).toContain("Page 2 of 2");
+    expect(JSON.stringify(second?.reply_markup)).not.toContain("JetBrains");
+    await bot.handleUpdate(message(812, "/support"));
+    await bot.handleUpdate(message(813, "/cancel"));
+    await bot.handleUpdate(message(814, "Do not create a ticket"));
+    expect(await prisma.supportTicket.count()).toBe(0);
+    expect(await prisma.order.count()).toBe(0);
+  });
+
   it("validates pre_checkout_query and processes successful_payment idempotently", async () => {
     const { bot, calls } = createHarnessBot();
     const product = await prisma.product.findUniqueOrThrow({

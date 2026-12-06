@@ -105,3 +105,6 @@ See [STOCK_LARA_INTEGRATION.md](./STOCK_LARA_INTEGRATION.md) for the full GO / N
    ```bash
    pg_restore --clean --if-exists --no-owner --dbname="$DIRECT_URL" backup_YYYYMMDD_HHMMSS.dump
    ```
+
+### Public website entry
+Set `TINDIOVAULT_PUBLIC_BOT_USERNAME` in the web service environment to the official BotFather-confirmed bot username (without @). The homepage constructs the public `https://t.me/…` link; if omitted or invalid, it shows an unavailable message. This is a public identifier, not a bot token. The Mini App is launched through the bot's HTTPS Web App button and still requires signed Telegram initData. The operator link uses existing admin authentication. `/cancel` clears a pending bot input without cancelling any order. Keep real purchases disabled until production sign-off.

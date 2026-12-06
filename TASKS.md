@@ -46,3 +46,10 @@
 - [x] Add `tests/unit/stock-lara-adapter.test.ts` and expand unit, PGlite integration, Redis/BullMQ integration, and Playwright E2E coverage
 - [x] Create `STOCK_LARA_INTEGRATION.md`, `AUDIT.md`, and update `AGENTS.md`, `ARCHITECTURE.md`, `DESIGN.md`, `TASKS.md`, `README.md`
 - [ ] Operator Sign-Off (Outside Scope — Live Flags Remain Disabled): Rotate credentials, run read-only `scripts/stock-lara-probe.mjs`, verify initial live `http` sync & balance, and execute GO/NO-GO launch checklist in `STOCK_LARA_INTEGRATION.md`
+
+## UI/UX Phase 02 — Website and Telegram entry
+- [x] Phase 01 baseline tests verified and CI branch trigger corrected.
+- [x] Public landing, validated Telegram entry and fallback tested.
+- [x] Native menu, search pagination and cancel behavior verified.
+- [x] Eight-width screenshots, keyboard and legacy bot/payment regression results recorded.
+- [ ] Code reviewed and pushed for lead engineer acceptance.

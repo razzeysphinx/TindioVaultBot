@@ -2,9 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "TindioVault — Automated Digital-Product Platform",
-  description:
-    "Verified digital-product reseller storefront, Telegram Mini App, and administrative console."
+  title: "TindioVault — Digital marketplace on Telegram",
+  description: "Explore digital products, review prices and delivery options, and track purchases in the TindioVault Telegram store."
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

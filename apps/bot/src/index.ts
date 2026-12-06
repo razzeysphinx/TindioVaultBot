@@ -31,6 +31,7 @@ if (isEntry) {
     .setMyCommands([
       { command: "start", description: "Open TindioVault main menu" },
       { command: "search", description: "Search verified digital products" },
+      { command: "cancel", description: "Cancel current input and return to menu" },
       { command: "support", description: "Open a customer support ticket" },
       { command: "paysupport", description: "Telegram Stars payment & refund help" },
       { command: "terms", description: "View Terms and Conditions" }

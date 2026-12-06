@@ -78,3 +78,9 @@ Every data-driven screen in both Mini App and Admin Dashboard MUST implement all
 - CSS safe-area values account for Telegram system/content and native browser insets; fixed navigation reserves equivalent bottom space. Verify on actual mobile clients, not only browser simulation. Global horizontal overflow is no longer hidden to conceal layout defects.
 - Use semantic text/background/border colors for status, skeletons and selected filters. Use sentence-case badges; no color-only statuses. Shared mobile interactive controls are at least 44px tall; desktop admin may use denser controls when appropriate. Reduced-motion preference disables nonessential animation.
 - No new fonts, icon packages, images, backend calls or business rules in Phase 01. Checkout, supplier contracts and authenticated delivery remain unchanged. Public website, auth/bootstrap orchestration, product discovery, payment UI and admin workflows are subsequent phases.
+
+## Phase 02 — Public entry and native bot navigation
+- Public page: customer-oriented, no development internals, no unsupported guarantees, no fabricated inventory or prices. Primary CTA opens the verified Telegram bot. If unset, expose an honest unavailable state rather than a guessed URL.
+- Native bot: Open Store (HTTPS Mini App) first when configured; Products, My Orders, Support and Terms remain directly available. Search and Categories live in the product browser. Keep all legacy callback handlers compatible.
+- Search pagination must preserve the filter; callbacks fit 64 UTF-8 bytes. Long terms receive a refine action. /cancel cancels pending input only, not orders or payments.
+- Keep admin access authenticated and discreet. Checkout remains in Telegram; no external payment mechanism added.
