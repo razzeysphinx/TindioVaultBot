@@ -2,8 +2,14 @@
 
 - **Branch:** `production/02-checkout-safety`
 - **Baseline:** `7eaae16d928d451f1c2b666b8321a28d4195b7bc` (`7eaae16`, `production/01-security-hardening`)
+- **Verified code & docs commits:**
+  - `9137bd245f03fa0393f91664e86ca2adde3c7e73` (`9137bd2`) — Schema migration `0003_checkout_safety`, `checkout-safety.ts`, core order/payment/fulfillment hardening, Mini App recovery APIs & `PendingCheckoutCard`, native bot hardening, Playwright recovery E2E, bot harness checks, and dual-client PostgreSQL 16 concurrency tests
+  - `d9213d01b437397df6183547eae58fff6f5abc0b` (`d9213d0`) — Verification evidence (`P02_CHECKOUT_VERIFICATION.md` & `TASKS.md`)
 - **Safety posture:** `ENABLE_LIVE_PAYMENTS=false`, `ENABLE_LIVE_SUPPLIER_PURCHASES=false`, `SUPPLIER_ADAPTER_MODE=mock`, `SUPPLIER_API_DOCS_VERIFIED=false`, `SUPPLIER_LIVE_CONTRACT_CONFIRMED=false`, `SUPPLIER_CATALOG_COMPLETE_CONFIRMED=false` (live commerce and external financial transactions disabled and blocked).
-- **CI enforcement:** Three-job GitHub Actions pipeline (`verify`, `postgres-redis-worker`, `dependency-audit`) in `.github/workflows/ci.yml`; verified remote CI run links will be appended immediately after push.
+- **Verified CI Run ([Run 47766192140](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47766192140) on `d9213d0`):**
+  - `verify` ([Job 146451808004](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47766192140/job/146451808004)) — **`success`** (`lint` 0, `typecheck` 5/5 Done, Vitest `5/5` files / `37/37` passed / `0` skipped in `4.29s`, `pnpm build` Done, Playwright `67/67` passed / `0` skipped in `2.6m`)
+  - `postgres-redis-worker` ([Job 146451807673](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47766192140/job/146451807673)) — **`success`** (`postgres:16` + `redis:7` service containers, `db:deploy` applied `0001_init`, `0002_stock_lara_phase2`, `0003_checkout_safety`, Vitest `bullmq-redis.integration.test.ts` `1/1` file / `5/5` passed / `0` skipped in `1.81s` with `TINDIOVAULT_REQUIRE_REDIS_TESTS=true`)
+  - `dependency-audit` ([Job 146451808010](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47766192140/job/146451808010)) — **`success`** (`pnpm audit --audit-level high`: `No known vulnerabilities found`)
 
 ---
 
