@@ -29,6 +29,8 @@ export async function getPendingCheckout(prisma: PrismaClient, userId: string) {
       totalXtr: true,
       expiresAt: true,
       preCheckoutApprovedAt: true,
+      termsAcceptanceId: true,
+      acceptedTermsVersion: true,
       items: {
         select: {
           productId: true,
@@ -41,6 +43,24 @@ export async function getPendingCheckout(prisma: PrismaClient, userId: string) {
   });
   const order = rows[0];
   if (!order) return null;
+  const settings = await prisma.businessSetting.findUnique({
+    where: { id: "default" },
+    select: { termsVersion: true, termsText: true }
+  });
+  const acceptance = order.termsAcceptanceId
+    ? await prisma.termsAcceptance.findUnique({
+        where: { id: order.termsAcceptanceId },
+        include: { revision: true }
+      })
+    : null;
+  const termsOutdated =
+    !settings ||
+    !settings.termsText.trim() ||
+    !acceptance ||
+    acceptance.userId !== userId ||
+    acceptance.revision.version !== settings.termsVersion ||
+    acceptance.revision.text !== settings.termsText ||
+    order.acceptedTermsVersion !== settings.termsVersion;
   const paymentPending = Boolean(order.preCheckoutApprovedAt);
   return {
     id: order.id,
@@ -48,6 +68,7 @@ export async function getPendingCheckout(prisma: PrismaClient, userId: string) {
     totalXtr: order.totalXtr,
     expiresAt: order.expiresAt,
     paymentPending,
+    termsOutdated,
     multiple: rows.length > 1,
     canResume: !paymentPending && rows.length === 1,
     items: order.items

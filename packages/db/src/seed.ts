@@ -1,6 +1,6 @@
 import { createHash, randomBytes, scryptSync } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { getPrisma } from "./client.js";
 
 export function hashAdminPassword(password: string): string {
@@ -35,44 +35,82 @@ export async function seedProductionBaseline(prisma: PrismaClient = getPrisma())
   const adminEmail = process.env.ADMIN_SEED_EMAIL ?? "admin@tindiovault.local";
   const adminPassword = process.env.ADMIN_SEED_PASSWORD ?? "ChangeMe!DevOnly123";
 
-  await prisma.businessSetting.upsert({
-    where: { id: "default" },
-    update: {
-      termsVersion: CURRENT_TERMS_VERSION,
-      termsText: DEFAULT_TERMS_TEXT
-    },
-    create: {
-      id: "default",
-      brandName: process.env.APP_BRAND_NAME ?? "TindioVault",
-      supportHandle: process.env.APP_SUPPORT_HANDLE ?? "@TindioVaultSupport",
-      termsVersion: CURRENT_TERMS_VERSION,
-      termsText: DEFAULT_TERMS_TEXT,
-      xtrUsdPayoutRate: Number(process.env.DEFAULT_XTR_USD_PAYOUT_RATE ?? "0.013"),
-      supplierFxToUsd: Number(process.env.DEFAULT_SUPPLIER_FX_TO_USD ?? "1.0"),
-      defaultMarkupType: "PERCENTAGE",
-      defaultMarkupPercentage: 35,
-      defaultMarkupFixedXtr: 0,
-      minProfitMarginPct: 12,
-      maxAutoPriceSwingPct: 25,
-      monthlyHostingCostUsd: Number(process.env.DEFAULT_MONTHLY_HOSTING_COST_USD ?? "25.00"),
-      lowSupplierBalanceUsd: Number(process.env.DEFAULT_LOW_SUPPLIER_BALANCE_USD ?? "50.00"),
-      livePaymentsEnabled: false,
-      liveSupplierPurchasesEnabled: false
+  const syncBaseline = () =>
+    prisma.$transaction(async (tx) => {
+      await tx.businessSetting.upsert({
+        where: { id: "default" },
+        update: {},
+        create: {
+          id: "default",
+          brandName: process.env.APP_BRAND_NAME ?? "TindioVault",
+          supportHandle: process.env.APP_SUPPORT_HANDLE ?? "@TindioVaultSupport",
+          termsVersion: CURRENT_TERMS_VERSION,
+          termsText: DEFAULT_TERMS_TEXT,
+          xtrUsdPayoutRate: Number(process.env.DEFAULT_XTR_USD_PAYOUT_RATE ?? "0.013"),
+          supplierFxToUsd: Number(process.env.DEFAULT_SUPPLIER_FX_TO_USD ?? "1.0"),
+          defaultMarkupType: "PERCENTAGE",
+          defaultMarkupPercentage: 35,
+          defaultMarkupFixedXtr: 0,
+          minProfitMarginPct: 12,
+          maxAutoPriceSwingPct: 25,
+          monthlyHostingCostUsd: Number(process.env.DEFAULT_MONTHLY_HOSTING_COST_USD ?? "25.00"),
+          lowSupplierBalanceUsd: Number(process.env.DEFAULT_LOW_SUPPLIER_BALANCE_USD ?? "50.00"),
+          livePaymentsEnabled: false,
+          liveSupplierPurchasesEnabled: false
+        }
+      });
+
+      await tx.$queryRaw`SELECT "id" FROM "BusinessSetting" WHERE "id" = 'default' FOR UPDATE`;
+      const settings = await tx.businessSetting.findUniqueOrThrow({ where: { id: "default" } });
+      const revision = await tx.termsRevision.findUnique({ where: { version: settings.termsVersion } });
+      if (!revision) {
+        if (settings.termsVersion !== CURRENT_TERMS_VERSION || settings.termsText !== DEFAULT_TERMS_TEXT) {
+          throw new Error("Missing archived terms; investigate before seeding");
+        }
+        await tx.termsRevision.create({
+          data: {
+            version: CURRENT_TERMS_VERSION,
+            text: DEFAULT_TERMS_TEXT,
+            publicationReason: "Initial seed baseline; owner legal approval required"
+          }
+        });
+      } else if (revision.text !== settings.termsText) {
+        throw new Error("Terms settings and archive mismatch");
+      }
+    });
+
+  try {
+    await syncBaseline();
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(err.code)) {
+      await syncBaseline();
+    } else {
+      throw err;
     }
-  });
+  }
 
   // Never reset passwordHash if admin already exists
-  await prisma.adminUser.upsert({
-    where: { email: adminEmail },
-    update: {},
-    create: {
-      email: adminEmail,
-      name: "Vault Super Admin",
-      passwordHash: hashAdminPassword(adminPassword),
-      role: "SUPER_ADMIN",
-      isActive: true
+  const upsertOwner = () =>
+    prisma.adminUser.upsert({
+      where: { email: adminEmail },
+      update: {},
+      create: {
+        email: adminEmail,
+        name: "Vault Super Admin",
+        passwordHash: hashAdminPassword(adminPassword),
+        role: "SUPER_ADMIN",
+        isActive: true
+      }
+    });
+  try {
+    await upsertOwner();
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(err.code)) {
+      await upsertOwner();
+    } else {
+      throw err;
     }
-  });
+  }
 
   return { adminEmail };
 }

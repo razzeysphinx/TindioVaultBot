@@ -124,10 +124,11 @@ model User {
   createdAt            DateTime        @default(now())
   updatedAt            DateTime        @updatedAt
 
-  cartItems       CartItem[]
-  orders          Order[]
-  refundRequests  RefundRequest[]
-  supportTickets  SupportTicket[]
+  cartItems        CartItem[]
+  orders           Order[]
+  refundRequests   RefundRequest[]
+  supportTickets   SupportTicket[]
+  termsAcceptances TermsAcceptance[]
 
   @@index([username])
 }
@@ -242,9 +243,11 @@ model Order {
   realizedRefundUsd        Decimal?    @db.Decimal(12, 4)
   realizedProfitUsd        Decimal?    @db.Decimal(12, 4)
 
-  invoicePayload           String      @unique
-  idempotencyKey           String      @unique
+  invoicePayload           String           @unique
+  idempotencyKey           String           @unique
   acceptedTermsVersion     String?
+  termsAcceptanceId        String?
+  termsAcceptance          TermsAcceptance? @relation(fields: [termsAcceptanceId], references: [id], onDelete: Restrict)
   expiresAt                DateTime?
   preCheckoutQueryId       String?     @unique
   preCheckoutApprovedAt    DateTime?
@@ -272,6 +275,32 @@ model Order {
   @@index([userId, createdAt])
   @@index([userId, status, expiresAt])
   @@index([status, requiresManualReview])
+  @@index([termsAcceptanceId])
+}
+
+model TermsRevision {
+  id                 String            @id @default(cuid())
+  version            String            @unique
+  text               String
+  recordedAt         DateTime          @default(now())
+  publishedAt        DateTime?
+  publishedByAdminId String?
+  publicationReason  String?
+  acceptances        TermsAcceptance[]
+}
+
+model TermsAcceptance {
+  id         String        @id @default(cuid())
+  userId     String
+  revisionId String
+  source     OrderSource
+  acceptedAt DateTime      @default(now())
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  revision   TermsRevision @relation(fields: [revisionId], references: [id], onDelete: Restrict)
+  orders     Order[]
+
+  @@unique([userId, revisionId])
+  @@index([revisionId])
 }
 
 model OrderItem {

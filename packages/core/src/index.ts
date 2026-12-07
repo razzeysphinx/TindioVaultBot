@@ -17,6 +17,7 @@ export * from "./services/inventory-policy.js";
 export * from "./services/catalog.service.js";
 export * from "./services/cart.service.js";
 export * from "./services/checkout-safety.js";
+export * from "./services/terms.service.js";
 export * from "./services/order.service.js";
 export * from "./services/payment.service.js";
 export * from "./services/fulfillment.service.js";

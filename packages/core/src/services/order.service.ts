@@ -5,6 +5,7 @@ import { roundMoney } from "../pricing/pricing-engine.js";
 import { recordAuditLog } from "./audit.service.js";
 import { lockCheckoutCustomer, pendingCheckoutWhere } from "./checkout-safety.js";
 import { hasStock } from "./inventory-policy.js";
+import { requireCurrentAcceptance, TermsError } from "./terms.service.js";
 
 export interface TelegramProfileInput {
   telegramId: string;
@@ -32,24 +33,6 @@ export async function upsertTelegramUser(
       firstName: profile.firstName ?? null,
       lastName: profile.lastName ?? null,
       languageCode: profile.languageCode ?? "en"
-    }
-  });
-}
-
-export async function acceptUserTerms(
-  prisma: PrismaClient,
-  userId: string,
-  termsVersion?: string
-) {
-  const settings = await prisma.businessSetting.findUnique({
-    where: { id: "default" },
-    select: { termsVersion: true }
-  });
-  return prisma.user.update({
-    where: { id: userId },
-    data: {
-      acceptedTermsAt: new Date(),
-      acceptedTermsVersion: termsVersion ?? settings?.termsVersion ?? "2026-12-02"
     }
   });
 }
@@ -166,6 +149,12 @@ export async function createCheckoutOrder(
           );
         }
         assertExpectedTotal(input.expectedTotalXtr, existing.totalXtr);
+        if (existing.status === "AWAITING_PAYMENT" && !existing.preCheckoutApprovedAt && !existing.paidAt) {
+          const { revision, receipt } = await requireCurrentAcceptance(tx, user.id);
+          if (existing.termsAcceptanceId !== receipt.id || existing.acceptedTermsVersion !== revision.version) {
+            throw new TermsError("INVOICE_TERMS_OUTDATED", "Abandon the old unpaid invoice before creating a new checkout.");
+          }
+        }
         return existing;
       }
 
@@ -176,6 +165,7 @@ export async function createCheckoutOrder(
         );
       }
 
+      const { revision, receipt } = await requireCurrentAcceptance(tx, user.id);
       const settings = await tx.businessSetting.findUnique({ where: { id: "default" } });
       const xtrRate = Number(settings?.xtrUsdPayoutRate ?? 0.013);
       const fxToUsd = Number(settings?.supplierFxToUsd ?? 1.0);
@@ -215,6 +205,9 @@ export async function createCheckoutOrder(
             "PAYMENT_PENDING",
             "An approved payment is awaiting confirmation. Check My Orders or contact support. Do not pay again."
           );
+        }
+        if (prior.termsAcceptanceId !== receipt.id || prior.acceptedTermsVersion !== revision.version) {
+          throw new TermsError("INVOICE_TERMS_OUTDATED", "Abandon the old unpaid invoice before creating a new checkout.");
         }
         if (canonicalItems(prior.items.map((i) => [i.productId, i.quantity])) !== requestFingerprint) {
           throw new CheckoutValidationError(
@@ -341,7 +334,8 @@ export async function createCheckoutOrder(
           estimatedProfitUsd,
           invoicePayload,
           idempotencyKey: idemKey,
-          acceptedTermsVersion: user.acceptedTermsVersion ?? settings?.termsVersion ?? null,
+          acceptedTermsVersion: revision.version,
+          termsAcceptanceId: receipt.id,
           expiresAt,
           items: {
             create: orderItemsData

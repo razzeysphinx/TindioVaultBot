@@ -3,6 +3,7 @@ import { getEnv } from "../config/env.js";
 import { redactSecrets, redactString } from "../security/redact.js";
 import { recordAuditLog } from "./audit.service.js";
 import { lockCheckoutCustomer, pendingCheckoutWhere } from "./checkout-safety.js";
+import { requireCurrentAcceptance, TermsError } from "./terms.service.js";
 import { hasStock } from "./inventory-policy.js";
 
 export interface PreCheckoutValidationInput {
@@ -116,6 +117,15 @@ export async function validatePreCheckout(
         return queryId && order.preCheckoutQueryId === queryId
           ? { ok: true, orderId: order.id }
           : { ok: false, reason: "Another payment is awaiting confirmation. Do not pay again." };
+      }
+      try {
+        const { revision, receipt } = await requireCurrentAcceptance(tx, order.userId);
+        if (order.termsAcceptanceId !== receipt.id || order.acceptedTermsVersion !== revision.version) {
+          return { ok: false, reason: "Terms changed. Abandon the old unpaid invoice and review current terms." };
+        }
+      } catch (err) {
+        if (err instanceof TermsError) return { ok: false, reason: err.message };
+        throw err;
       }
       const pending = await tx.order.findMany({
         where: pendingCheckoutWhere(order.userId),
@@ -278,6 +288,23 @@ export async function verifyAndRecordSuccessfulPayment(
         "AMOUNT_MISMATCH",
         `Expected ${order.totalXtr} XTR, received ${input.totalAmountXtr} XTR`
       );
+    }
+
+    if (input.providerPaymentChargeId === "DEV_SANDBOX") {
+      try {
+        const { revision, receipt } = await requireCurrentAcceptance(tx, order.userId);
+        if (order.termsAcceptanceId !== receipt.id || order.acceptedTermsVersion !== revision.version) {
+          throw new PaymentVerificationError(
+            "INVOICE_TERMS_OUTDATED",
+            "Terms changed. Abandon the old unpaid invoice, review current terms, and create a new checkout."
+          );
+        }
+      } catch (err) {
+        if (err instanceof TermsError) {
+          throw new PaymentVerificationError(err.code, err.message);
+        }
+        throw err;
+      }
     }
 
     const now = new Date();
