@@ -1,0 +1,6 @@
+services:
+  web:
+    environment:
+      TINDIOVAULT_HOSTED_TEST: 'true'
+      STAGING_TESTER_TELEGRAM_IDS: '9900112233'
+      BOT_MODE: webhook

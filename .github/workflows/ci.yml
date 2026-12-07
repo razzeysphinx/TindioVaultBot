@@ -176,6 +176,11 @@ jobs:
           docker compose --env-file .env.p06-smoke -f compose.staging.yml ps
       - name: Verify production container readiness and mock safety
         run: node scripts/p06-smoke.mjs .env.p06-smoke
+      - name: Verify invite-only hosted mode in the production image
+        run: |
+          docker compose --env-file .env.p06-smoke -f compose.staging.yml -f compose.p07-test.yml up -d --no-deps --force-recreate web
+          node scripts/p07-hosted-smoke.mjs .env.p06-smoke
+          test "$(docker compose --env-file .env.p06-smoke -f compose.staging.yml exec -T postgres psql -U staging -d tindiovault_staging -Atc 'SELECT count(*) FROM "User" WHERE "telegramId" = '\''9900112244'\'';')" = 0
       - name: Remove disposable resources
         if: always()
         run: |
