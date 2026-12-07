@@ -36,11 +36,17 @@ export async function POST(req: NextRequest) {
     }
     if (!cachedWebhookBot) {
       cachedWebhookBot = createTelegramBot();
-      cachedWebhookInit = cachedWebhookBot.init();
+      cachedWebhookInit = cachedWebhookBot.init().catch((err) => {
+        cachedWebhookBot = null;
+        cachedWebhookInit = null;
+        throw err;
+      });
     }
-    await cachedWebhookInit;
-    await cachedWebhookBot.handleUpdate(
-      rawBody.data as Parameters<NonNullable<typeof cachedWebhookBot>["handleUpdate"]>[0]
+    const bot = cachedWebhookBot;
+    const ready = cachedWebhookInit;
+    await ready;
+    await bot.handleUpdate(
+      rawBody.data as Parameters<typeof bot.handleUpdate>[0]
     );
     return NextResponse.json({ ok: true });
   } catch (err) {

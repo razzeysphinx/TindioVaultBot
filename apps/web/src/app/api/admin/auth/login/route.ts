@@ -17,6 +17,9 @@ const loginSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  if (getEnv().TINDIOVAULT_HOSTED_TEST) {
+    return jsonError(404, "NOT_FOUND", "Not found");
+  }
   const ip = getClientIp(req);
   const limited = await enforceRateLimit(`admin_login:${ip}`, 15, 60_000);
   if (limited) return limited;

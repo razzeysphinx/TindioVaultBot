@@ -26,6 +26,8 @@ const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     TINDIOVAULT_MOCK_STAGING: booleanString,
+    TINDIOVAULT_HOSTED_TEST: booleanString,
+    STAGING_TESTER_TELEGRAM_IDS: z.string().max(2048).default(""),
     APP_BRAND_NAME: z.string().min(2).default("TindioVault"),
     APP_SUPPORT_HANDLE: z.string().min(2).default("@TindioVaultSupport"),
     NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
@@ -95,6 +97,33 @@ const envSchema = z
     DEFAULT_LOW_SUPPLIER_BALANCE_USD: z.coerce.number().nonnegative().default(50.0)
   })
   .superRefine((env, ctx) => {
+    if (env.TINDIOVAULT_HOSTED_TEST) {
+      const ids = env.STAGING_TESTER_TELEGRAM_IDS.split(",").map((v) => v.trim());
+      let stagingDatabase = false;
+      try {
+        stagingDatabase = new URL(env.DATABASE_URL).pathname === "/tindiovault_staging";
+      } catch {
+        /* invalid URL fails below */
+      }
+      if (
+        !env.TINDIOVAULT_MOCK_STAGING ||
+        env.BOT_MODE !== "webhook" ||
+        !stagingDatabase ||
+        env.ADMIN_TELEGRAM_CHAT_IDS.trim() !== "" ||
+        ids.length > 20 ||
+        ids.some((id) => !/^[1-9][0-9]{0,15}$/.test(id)) ||
+        new Set(ids).size !== ids.length ||
+        !/^[A-Za-z0-9_-]{32,256}$/.test(env.TELEGRAM_WEBHOOK_SECRET)
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["TINDIOVAULT_HOSTED_TEST"],
+          message:
+            "Hosted beta requires mock staging, webhook mode, isolated staging DB, unique tester IDs, no admin chat IDs and strong webhook secret"
+        });
+      }
+    }
+
     if (
       env.TINDIOVAULT_MOCK_STAGING &&
       (env.NODE_ENV !== "production" ||
@@ -326,4 +355,11 @@ export function getAdminChatIds(env: AppEnv = getEnv()): string[] {
   return env.ADMIN_TELEGRAM_CHAT_IDS.split(",")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+}
+
+export function isHostedTester(telegramId: string, env: AppEnv = getEnv()): boolean {
+  return (
+    !env.TINDIOVAULT_HOSTED_TEST ||
+    env.STAGING_TESTER_TELEGRAM_IDS.split(",").some((id) => id.trim() === telegramId)
+  );
 }

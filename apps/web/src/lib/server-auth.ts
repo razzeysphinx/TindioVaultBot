@@ -7,6 +7,7 @@ import {
   assertPermission,
   defaultRateLimiter,
   getEnv,
+  isHostedTester,
   redactString,
   upsertTelegramUser,
   verifyAdminSessionToken,
@@ -122,6 +123,16 @@ export async function requireMiniAppUser(req: NextRequest) {
     const verified = verifyTelegramInitData(rawInitData, env.BOT_TOKEN, {
       maxAgeSeconds: env.MINIAPP_INITDATA_MAX_AGE_SECONDS
     });
+    if (!isHostedTester(verified.telegramId, env)) {
+      return {
+        error: jsonError(
+          403,
+          "STAGING_ACCESS_DENIED",
+          "This private test store is available to approved testers only."
+        ),
+        user: null
+      };
+    }
     const user = await upsertTelegramUser(prisma, verified);
     if (user.isBlocked) {
       return {
@@ -163,6 +174,7 @@ export async function getAdminSessionFromRequest(
   req?: NextRequest
 ): Promise<AdminSessionPayload | null> {
   const env = getEnv();
+  if (env.TINDIOVAULT_HOSTED_TEST) return null;
   let token: string | undefined;
   if (req) {
     token = req.cookies.get(ADMIN_SESSION_COOKIE_NAME)?.value;

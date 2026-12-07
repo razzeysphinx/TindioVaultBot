@@ -24,6 +24,16 @@ const questions = [
 ];
 
 export default function HomePage() {
+  if (process.env.TINDIOVAULT_HOSTED_TEST === "true") {
+    return (
+      <main className="mx-auto max-w-lg px-6 py-16 text-ink">
+        <h1 className="text-2xl font-semibold">TindioVault private test store</h1>
+        <p className="mt-3 text-ink-secondary">
+          Invite-only testing. Demo products only. Payments are disabled. Open the store from your approved Telegram test bot.
+        </p>
+      </main>
+    );
+  }
   const botUrl = publicBotUrl();
   return (
     <div className="min-h-screen bg-canvas text-ink">

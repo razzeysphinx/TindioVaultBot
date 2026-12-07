@@ -11,6 +11,7 @@ import {
   getEnv,
   getPendingCheckout,
   getPublicProduct,
+  isHostedTester,
   isLivePaymentsEnabled,
   listPublicCategories,
   listPublicProducts,
@@ -305,6 +306,37 @@ export function createTelegramBot(options?: {
       "grammY bot error:",
       redactString(err.error instanceof Error ? err.error.message : String(err.error))
     );
+  });
+
+  bot.use(async (ctx, next) => {
+    if (!env.TINDIOVAULT_HOSTED_TEST) return next();
+    if (ctx.preCheckoutQuery) {
+      await ctx.answerPreCheckoutQuery(false, {
+        error_message: "Payments are disabled in this test store."
+      });
+      return;
+    }
+    if (ctx.message?.successful_payment) {
+      // No invoices are issued in this dedicated beta. An unexpected payment is an incident,
+      // not authority to create a mock purchase or automatically refund. Alert owner out of band.
+      console.error(
+        "Unexpected successful payment received by hosted test bot; stop beta and investigate"
+      );
+      return;
+    }
+    if (
+      !ctx.from ||
+      ctx.from.is_bot ||
+      !isPrivateChat(ctx) ||
+      !isHostedTester(String(ctx.from.id), env)
+    ) {
+      if (ctx.callbackQuery) {
+        await ctx.answerCallbackQuery({ text: "Private test store", show_alert: true });
+      }
+      // Do not create users, carts or orders, or send catalog data for unauthorized updates.
+      return;
+    }
+    await next();
   });
 
   // Admin-only commands (private chat + allowlisted Telegram admin IDs)
