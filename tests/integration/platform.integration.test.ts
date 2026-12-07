@@ -359,6 +359,49 @@ describe("TindioVault PostgreSQL integration flows", () => {
       })
     ).rejects.toThrow(ForbiddenError);
 
+    const verifiedPayment = await prisma.paymentTransaction.findFirstOrThrow({
+      where: { orderId: order.id, status: "VERIFIED" }
+    });
+    try {
+      await prisma.paymentTransaction.update({
+        where: { id: verifiedPayment.id },
+        data: { telegramPaymentChargeId: "fixture-real-charge-refund-disabled" }
+      });
+      await expect(
+        processRefundRequest(prisma, {
+          refundRequestId: refundReq.id,
+          adminId: "ops-1",
+          adminRole: "OPS_MANAGER",
+          approve: true,
+          livePaymentsEnabled: false
+        })
+      ).rejects.toThrow(/Real Telegram refund capability is unavailable/);
+      await expect(
+        processRefundRequest(prisma, {
+          refundRequestId: refundReq.id,
+          adminId: "ops-1",
+          adminRole: "OPS_MANAGER",
+          approve: true,
+          livePaymentsEnabled: true
+        })
+      ).rejects.toThrow(/Real Telegram refund capability is unavailable/);
+      const stillPending = await prisma.refundRequest.findUniqueOrThrow({ where: { id: refundReq.id } });
+      expect(stillPending.status).toBe("PENDING");
+      expect(stillPending.attemptCount).toBe(0);
+      const stillVerified = await prisma.paymentTransaction.findUniqueOrThrow({
+        where: { id: verifiedPayment.id }
+      });
+      expect(stillVerified.status).toBe("VERIFIED");
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe(
+        "REFUND_REQUESTED"
+      );
+    } finally {
+      await prisma.paymentTransaction.update({
+        where: { id: verifiedPayment.id },
+        data: { telegramPaymentChargeId: verifiedPayment.telegramPaymentChargeId }
+      });
+    }
+
     // OPS_MANAGER approves refund
     const processed = await processRefundRequest(prisma, {
       refundRequestId: refundReq.id,

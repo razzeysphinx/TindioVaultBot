@@ -108,8 +108,10 @@ test.describe("TindioVault End-to-End Platform Verification", () => {
 
     // Approve pending refund created in prior test
     await page.getByRole("button", { name: "Refunds", exact: true }).click();
+    await expect(page.getByText("Records loaded. Refresh to check for changes.")).toBeVisible();
     const approveBtn = page.getByRole("button", { name: "Approve & Refund" }).first();
     if (await approveBtn.isVisible()) {
+      page.once("dialog", (dialog) => dialog.accept());
       await approveBtn.click();
       await expect(page.getByText("Refund processed")).toBeVisible();
     }
@@ -121,6 +123,8 @@ test.describe("TindioVault End-to-End Platform Verification", () => {
 
     // Trigger Supplier Sync
     await page.getByRole("button", { name: "Supplier Status" }).click();
+    await expect(page.getByRole("button", { name: "Sync Catalog Now" })).toBeEnabled();
+    page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "Sync Catalog Now" }).click();
     await expect(page.getByText(/Synced \d+ products/)).toBeVisible();
 

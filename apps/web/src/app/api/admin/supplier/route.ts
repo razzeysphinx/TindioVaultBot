@@ -89,7 +89,9 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
 
   try {
-    const body = actionSchema.parse(await req.json().catch(() => ({ action: "sync" })));
+    const parsed = actionSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return jsonError(400, "INVALID_SUPPLIER_ACTION", "Choose a valid supplier action.");
+    const body = parsed.data;
     const adapter = createSupplierAdapter();
     const env = getEnv();
     const prisma = getPrisma();

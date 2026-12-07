@@ -3,12 +3,17 @@ import { generateBusinessReport, getDashboardAnalytics } from "@tindiovault/core
 import { getPrisma } from "@tindiovault/db";
 import { requireAdminSession } from "@/lib/server-auth";
 
+function boundedDays(value: unknown): number {
+  const n = typeof value === "number" ? value : typeof value === "string" && /^\d+$/.test(value) ? Number(value) : 30;
+  return Number.isSafeInteger(n) && n > 0 ? Math.min(365, n) : 30;
+}
+
 export async function GET(req: NextRequest) {
   const auth = await requireAdminSession(req, "reports:read");
   if (auth.error) return auth.error;
 
   const prisma = getPrisma();
-  const days = Number(req.nextUrl.searchParams.get("days") ?? "30") || 30;
+  const days = boundedDays(req.nextUrl.searchParams.get("days"));
   const format = req.nextUrl.searchParams.get("format") ?? "json";
 
   if (format === "csv") {
@@ -56,7 +61,8 @@ export async function GET(req: NextRequest) {
     return new NextResponse([header, ...rows].join("\n"), {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="tindiovault-sales-${days}d.csv"`
+        "Content-Disposition": `attachment; filename="tindiovault-sales-${days}d.csv"`,
+        "Cache-Control": "private, no-store"
       }
     });
   }
@@ -69,18 +75,19 @@ export async function GET(req: NextRequest) {
     })
   ]);
 
-  return NextResponse.json({ ok: true, analytics, snapshots });
+  return NextResponse.json({ ok: true, analytics, snapshots }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function POST(req: NextRequest) {
   const auth = await requireAdminSession(req, "reports:read");
   if (auth.error) return auth.error;
 
-  const body = (await req.json().catch(() => ({}))) as { periodDays?: number };
+  const raw: unknown = await req.json().catch(() => null);
+  const body = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as { periodDays?: unknown }) : {};
   const report = await generateBusinessReport(getPrisma(), {
     periodType: "MANUAL",
-    periodDays: Math.min(365, Math.max(1, body.periodDays ?? 30))
+    periodDays: boundedDays(body.periodDays)
   });
 
-  return NextResponse.json({ ok: true, report });
+  return NextResponse.json({ ok: true, report }, { headers: { "Cache-Control": "private, no-store" } });
 }

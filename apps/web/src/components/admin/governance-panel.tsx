@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { formatUsd, formatXtr } from "@/lib/utils";
+import { PanelStatus, readAdmin, requireList, useAdminActions, useAdminRead } from "./admin-panel-state";
 
 export function GovernancePanel({
   mode,
@@ -108,50 +109,44 @@ export function GovernancePanel({
     queueMode?: string;
   } | null>(null);
 
-  const load = React.useCallback(async () => {
-    try {
-      if (mode === "supplier") {
-        const res = await fetch("/api/admin/supplier");
-        const json = await res.json();
-        setSupplierData(json);
-      } else if (mode === "reports") {
-        const res = await fetch("/api/admin/reports?days=30");
-        const json = await res.json();
-        setReportsData(json);
-      } else if (mode === "audit") {
-        const res = await fetch("/api/admin/audit-logs");
-        const json = await res.json();
-        setAuditLogs(json.logs ?? []);
-      } else if (mode === "users") {
-        const res = await fetch("/api/admin/users");
-        const json = await res.json();
-        setAdminUsers(json.users ?? []);
-      } else if (mode === "settings") {
-        const res = await fetch("/api/admin/settings");
-        const json = await res.json();
-        if (json.settings) {
-          setSettingsForm({
-            brandName: json.settings.brandName,
-            supportHandle: json.settings.supportHandle,
-            xtrUsdPayoutRate: String(json.settings.xtrUsdPayoutRate),
-            supplierFxToUsd: String(json.settings.supplierFxToUsd),
-            defaultMarkupPercentage: String(json.settings.defaultMarkupPercentage),
-            minProfitMarginPct: String(json.settings.minProfitMarginPct),
-            monthlyHostingCostUsd: String(json.settings.monthlyHostingCostUsd),
-            lowSupplierBalanceUsd: String(json.settings.lowSupplierBalanceUsd),
-            termsText: json.settings.termsText
-          });
-        }
-        setEnvGates(json.envGates ?? null);
-      }
-    } catch {
-      onFeedback("error", "Failed loading governance data");
-    }
-  }, [mode, onFeedback]);
+  const [reportDays, setReportDays] = React.useState<7|30|90>(30);
 
-  React.useEffect(() => {
-    load();
-  }, [load]);
+  const read = React.useCallback(async (signal: AbortSignal) => {
+    if (mode === "supplier") {
+      const json = await readAdmin<NonNullable<typeof supplierData>>("/api/admin/supplier", signal);
+      if (!json.health || !Array.isArray(json.syncLogs)) throw new Error("Incomplete supplier response.");
+      if (!signal.aborted) setSupplierData(json);
+    } else if (mode === "reports") {
+      const json = await readAdmin<NonNullable<typeof reportsData>>(`/api/admin/reports?days=${reportDays}`, signal);
+      requireList(json.snapshots); if (!signal.aborted) setReportsData(json);
+    } else if (mode === "audit") {
+      const json = await readAdmin<{ logs: typeof auditLogs }>("/api/admin/audit-logs", signal);
+      const next = requireList(json.logs); if (!signal.aborted) setAuditLogs(next);
+    } else if (mode === "users") {
+      const json = await readAdmin<{ users: typeof adminUsers }>("/api/admin/users", signal);
+      const next = requireList(json.users); if (!signal.aborted) setAdminUsers(next);
+    } else {
+      const json = await readAdmin<{ settings: NonNullable<typeof settingsForm>; envGates: NonNullable<typeof envGates> }>("/api/admin/settings", signal);
+      if (!json.settings || !json.envGates) throw new Error("Business settings unavailable.");
+      if (signal.aborted) return;
+      const s = json.settings;
+      setSettingsForm({brandName: s.brandName, supportHandle: s.supportHandle, xtrUsdPayoutRate: String(s.xtrUsdPayoutRate), supplierFxToUsd: String(s.supplierFxToUsd), defaultMarkupPercentage: String(s.defaultMarkupPercentage), minProfitMarginPct: String(s.minProfitMarginPct), monthlyHostingCostUsd: String(s.monthlyHostingCostUsd), lowSupplierBalanceUsd: String(s.lowSupplierBalanceUsd), termsText: s.termsText});
+      setEnvGates(json.envGates);
+    }
+  }, [mode, reportDays]);
+  const { state, message, load } = useAdminRead(`${mode}:${reportDays}`, read);
+  const { busy, run } = useAdminActions(state === "ready");
+  const [query, setQuery] = React.useState("");
+  const needle = query.trim().toLowerCase();
+  const visibleAudit = auditLogs.filter(a => `${a.actorType} ${a.actorId} ${a.action} ${a.targetType} ${a.targetId}`.toLowerCase().includes(needle));
+  const visibleUsers = adminUsers.filter(u => `${u.name} ${u.email} ${u.role}`.toLowerCase().includes(needle));
+  function wrapPanel(content: React.ReactNode) {
+    return <div className="min-w-0 space-y-3">
+      {mode === "reports" && <div role="group" aria-label="Report period" className="flex flex-wrap gap-2">{([7,30,90] as const).map(days => <Button key={days} variant={reportDays === days ? "default" : "outline"} aria-pressed={reportDays === days} disabled={busy} size="sm" onClick={() => setReportDays(days)}>{days} days</Button>)}</div>}
+      {(mode === "audit" || mode === "users") && <Input type="search" aria-label="Search loaded records" placeholder="Search loaded records" value={query} disabled={busy} onChange={e => setQuery(e.target.value)} />}
+      <PanelStatus state={state} message={message} onRefresh={() => void load()} busy={busy}>{content}</PanelStatus>
+    </div>;
+  }
 
   async function runSupplierAction(action: "sync" | "test_connection" | "pause_sales") {
     try {
@@ -170,7 +165,7 @@ export function GovernancePanel({
       } else if (action === "pause_sales") {
         onFeedback("success", "Emergency sales pause activated");
       } else if (json.queued) {
-        onFeedback("success", json.message);
+        onFeedback("success", json.message ?? "Catalog sync queued onto worker");
       } else {
         onFeedback(
           "success",
@@ -188,10 +183,10 @@ export function GovernancePanel({
       const res = await fetch("/api/admin/reports", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ periodDays: 30 })
+        body: JSON.stringify({ periodDays: reportDays })
       });
       if (!res.ok) throw new Error("Failed");
-      onFeedback("success", "30-day business report snapshot saved");
+      onFeedback("success", `${reportDays}-day business report snapshot saved`);
       await load();
     } catch {
       onFeedback("error", "Could not generate snapshot");
@@ -226,6 +221,8 @@ export function GovernancePanel({
   async function saveSettings(e: React.FormEvent) {
     e.preventDefault();
     if (!settingsForm) return;
+    const numeric = [settingsForm.xtrUsdPayoutRate, settingsForm.supplierFxToUsd, settingsForm.defaultMarkupPercentage, settingsForm.minProfitMarginPct, settingsForm.monthlyHostingCostUsd, settingsForm.lowSupplierBalanceUsd];
+    if (numeric.some(v => !v.trim() || !Number.isFinite(Number(v)))) { onFeedback("error", "Enter valid numbers for all financial settings."); return; }
     try {
       const res = await fetch("/api/admin/settings", {
         method: "PATCH",
@@ -238,8 +235,7 @@ export function GovernancePanel({
           defaultMarkupPercentage: Number(settingsForm.defaultMarkupPercentage),
           minProfitMarginPct: Number(settingsForm.minProfitMarginPct),
           monthlyHostingCostUsd: Number(settingsForm.monthlyHostingCostUsd),
-          lowSupplierBalanceUsd: Number(settingsForm.lowSupplierBalanceUsd),
-          termsText: settingsForm.termsText
+          lowSupplierBalanceUsd: Number(settingsForm.lowSupplierBalanceUsd)
         })
       });
       const json = (await res.json()) as { error?: { message: string } };
@@ -252,11 +248,11 @@ export function GovernancePanel({
   }
 
   if (mode === "supplier") {
-    return (
-      <div className="space-y-6">
-        <Card>
+    return wrapPanel(
+      <div className="min-w-0 space-y-6">
+        <Card className="min-w-0">
           <CardHeader className="flex-wrap">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold text-ink">Stock Lara Supplier Integration</h2>
               <p className="text-xs text-ink-muted">
                 Credentials remain masked server-side. Polling is authoritative until webhook signing
@@ -268,29 +264,31 @@ export function GovernancePanel({
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => runSupplierAction("test_connection")}
+                  disabled={busy}
+                  onClick={() => void run(() => runSupplierAction("test_connection"))}
                 >
-                  <PlugZap className="h-4 w-4" />
+                  <PlugZap aria-hidden="true" className="h-4 w-4" />
                   Test Connection
                 </Button>
-                <Button size="sm" onClick={() => runSupplierAction("sync")}>
-                  <RefreshCw className="h-4 w-4" />
+                <Button size="sm" disabled={busy} onClick={() => void run(() => runSupplierAction("sync"), "Request catalog synchronization? New products remain unauthorized by default.")}>
+                  <RefreshCw aria-hidden="true" className="h-4 w-4" />
                   Sync Catalog Now
                 </Button>
                 <Button
                   size="sm"
                   variant="danger"
-                  onClick={() => runSupplierAction("pause_sales")}
+                  disabled={busy}
+                  onClick={() => void run(() => runSupplierAction("pause_sales"), "Pause new sales? Existing paid fulfillment and refunds must continue.")}
                 >
-                  <PauseOctagon className="h-4 w-4" />
+                  <PauseOctagon aria-hidden="true" className="h-4 w-4" />
                   Pause New Sales
                 </Button>
               </div>
             )}
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-4">
-              <Stat label="Adapter Mode" value={supplierData?.health.mode.toUpperCase() ?? "—"} />
+            <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <Stat label="Adapter Mode" value={supplierData?.health.mode.toUpperCase() ?? "Unavailable"} />
               <Stat
                 label="Credentials"
                 value={supplierData?.gates?.connectionConfigured ? "CONFIGURED" : "NOT SET"}
@@ -305,42 +303,50 @@ export function GovernancePanel({
                 }
               />
             </div>
-            <div className="grid gap-4 sm:grid-cols-4">
+            <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <Stat
                 label="Worker Heartbeat"
                 value={supplierData?.workerHeartbeat?.healthy ? "HEALTHY" : "OFFLINE/IDLE"}
               />
               <Stat
                 label="Sync Cursor"
-                value={supplierData?.syncCursor?.cursor ?? "0"}
+                value={supplierData?.syncCursor?.cursor ?? "Unavailable"}
               />
               <Stat
                 label="Manual Pending"
-                value={String(supplierData?.counts?.manualPendingCount ?? 0)}
+                value={supplierData?.counts ? String(supplierData.counts.manualPendingCount) : "Unavailable"}
               />
               <Stat
                 label="Uncertain Orders"
-                value={String(supplierData?.counts?.uncertainCount ?? 0)}
+                value={supplierData?.counts ? String(supplierData.counts.uncertainCount) : "Unavailable"}
               />
             </div>
+            <p className="text-xs text-ink-muted [overflow-wrap:anywhere]">
+              {supplierData?.workerHeartbeat?.lastSeenAt
+                ? `Last worker heartbeat: ${new Date(supplierData.workerHeartbeat.lastSeenAt).toLocaleString()}.`
+                : "Worker heartbeat timestamp unavailable."}{" "}
+              In live HTTP BullMQ mode, sync requests are queued for serialized worker execution rather than completing inline.
+            </p>
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader>
+        <Card className="min-w-0">
+          <CardHeader className="flex-wrap">
             <h3 className="text-sm font-semibold text-ink">Recent Sync History</h3>
           </CardHeader>
           <CardContent className="space-y-2 text-xs">
-            {(supplierData?.syncLogs ?? []).map((log) => (
+            {(supplierData?.syncLogs ?? []).length === 0 ? (
+              <p className="py-4 text-center text-ink-muted">No supplier sync logs recorded yet.</p>
+            ) : (supplierData?.syncLogs ?? []).map((log) => (
               <div
                 key={log.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline px-3 py-2"
+                className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline px-3 py-2"
               >
-                <span className="font-mono text-ink-secondary">
+                <span className="font-mono text-ink-secondary [overflow-wrap:anywhere]">
                   {new Date(log.startedAt).toLocaleString()} · {log.adapterMode}
                 </span>
-                <div className="flex items-center gap-2 font-mono">
-                  <span>
+                <div className="flex flex-wrap items-center gap-2 font-mono">
+                  <span className="tabular-nums">
                     {log.productsSynced} synced ({log.productsCreated} new, {log.productsUpdated}{" "}
                     upd)
                   </span>
@@ -357,25 +363,32 @@ export function GovernancePanel({
   }
 
   if (mode === "reports") {
-    return (
-      <Card>
+    return wrapPanel(
+      <Card className="min-w-0">
         <CardHeader className="flex-wrap">
-          <div>
-            <h2 className="text-sm font-semibold text-ink">Sales & Profitability Reports</h2>
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-ink">Sales &amp; Profitability Reports</h2>
             <p className="text-xs text-ink-muted">
               Includes supplier cost, FX, estimated Stars payout rate, refunds, and amortized
-              hosting cost.
+              hosting cost. Estimates are pre-settlement; the snapshot list shows up to the 15 most recent reports across all periods.
             </p>
           </div>
-          <div className="flex gap-2">
-            <Button size="sm" variant="outline" asChild>
-              <a href="/api/admin/reports?days=30&format=csv">
-                <Download className="h-4 w-4" />
+          <div className="flex flex-wrap gap-2">
+            {busy ? (
+              <Button size="sm" variant="outline" disabled>
+                <Download aria-hidden="true" className="h-4 w-4" />
                 Export CSV
-              </a>
-            </Button>
-            <Button size="sm" onClick={generateReportSnapshot}>
-              Save 30d Snapshot
+              </Button>
+            ) : (
+              <Button size="sm" variant="outline" asChild>
+                <a href={`/api/admin/reports?days=${reportDays}&format=csv`}>
+                  <Download aria-hidden="true" className="h-4 w-4" />
+                  Export CSV
+                </a>
+              </Button>
+            )}
+            <Button size="sm" disabled={busy} onClick={() => void run(generateReportSnapshot, `Save a ${reportDays}-day report snapshot?`)}>
+              Save {reportDays}d Snapshot
             </Button>
           </div>
         </CardHeader>
@@ -386,12 +399,12 @@ export function GovernancePanel({
             (reportsData?.snapshots ?? []).map((s) => (
               <div
                 key={s.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline px-3 py-2.5"
+                className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline px-3 py-2.5"
               >
-                <span className="font-mono text-ink">
+                <span className="font-mono text-ink [overflow-wrap:anywhere]">
                   {s.periodType} · {new Date(s.createdAt).toLocaleString()}
                 </span>
-                <span className="font-mono tabular-nums text-ink-secondary">
+                <span className="font-mono tabular-nums text-ink-secondary [overflow-wrap:anywhere]">
                   {s.fulfilledCount}/{s.ordersCount} fulfilled · {formatXtr(s.grossXtr)} · Est{" "}
                   {formatUsd(s.estimatedProfitUsd)} · Net {formatUsd(s.realizedProfitUsd)}
                 </span>
@@ -404,33 +417,42 @@ export function GovernancePanel({
   }
 
   if (mode === "audit") {
-    return (
-      <Card>
-        <CardHeader>
+    return wrapPanel(
+      <Card className="min-w-0">
+        <CardHeader className="flex-wrap">
           <h2 className="text-sm font-semibold text-ink">Immutable Audit Logs</h2>
+          <span className="text-xs text-ink-secondary tabular-nums" role="status">
+            Showing {visibleAudit.length} of {auditLogs.length} loaded audit entries
+          </span>
         </CardHeader>
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
+          <div tabIndex={0} role="region" aria-label="Audit logs table (scroll horizontally)" className="overflow-x-auto">
             <table className="w-full min-w-[680px] text-left text-xs">
               <thead className="border-b border-hairline bg-subtle font-mono uppercase text-ink-secondary">
                 <tr>
-                  <th className="px-4 py-3">Timestamp</th>
-                  <th className="px-4 py-3">Actor</th>
-                  <th className="px-4 py-3">Action</th>
-                  <th className="px-4 py-3">Target</th>
+                  <th scope="col" className="px-4 py-3">Timestamp</th>
+                  <th scope="col" className="px-4 py-3">Actor</th>
+                  <th scope="col" className="px-4 py-3">Action</th>
+                  <th scope="col" className="px-4 py-3">Target</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline">
-                {auditLogs.map((a) => (
+                {visibleAudit.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-6 text-center text-ink-muted">
+                      No matching records
+                    </td>
+                  </tr>
+                ) : visibleAudit.map((a) => (
                   <tr key={a.id}>
                     <td className="px-4 py-2.5 font-mono text-ink-muted">
                       {new Date(a.createdAt).toLocaleString()}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-ink-secondary">
+                    <td className="px-4 py-2.5 font-mono text-ink-secondary [overflow-wrap:anywhere]">
                       {a.actorType} ({a.actorRole ?? a.actorId.slice(0, 12)})
                     </td>
-                    <td className="px-4 py-2.5 font-mono font-semibold text-ink">{a.action}</td>
-                    <td className="px-4 py-2.5 font-mono text-ink-secondary">
+                    <td className="px-4 py-2.5 font-mono font-semibold text-ink [overflow-wrap:anywhere]">{a.action}</td>
+                    <td className="px-4 py-2.5 font-mono text-ink-secondary [overflow-wrap:anywhere]">
                       {a.targetType}:{a.targetId.slice(0, 14)}
                     </td>
                   </tr>
@@ -444,45 +466,59 @@ export function GovernancePanel({
   }
 
   if (mode === "users") {
-    return (
-      <div className="space-y-6">
+    return wrapPanel(
+      <div className="min-w-0 space-y-6">
         {canManageUsers && (
-          <Card>
-            <CardHeader>
+          <Card className="min-w-0">
+            <CardHeader className="flex-wrap">
               <h2 className="text-sm font-semibold text-ink">Create RBAC Operator</h2>
             </CardHeader>
             <CardContent>
-              <form onSubmit={createAdminUser} className="grid gap-3 sm:grid-cols-4">
-                <Input
-                  type="email"
-                  required
-                  placeholder="Email"
-                  value={newEmail}
-                  onChange={(e) => setNewEmail(e.target.value)}
-                />
-                <Input
-                  required
-                  placeholder="Full name"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                />
-                <Input
-                  type="password"
-                  required
-                  minLength={10}
-                  placeholder="Password (10+ chars)"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                />
-                <div className="flex gap-2">
-                  <Select value={newRole} onChange={(e) => setNewRole(e.target.value)}>
-                    <option value="ANALYST">ANALYST</option>
-                    <option value="SUPPORT_AGENT">SUPPORT_AGENT</option>
-                    <option value="OPS_MANAGER">OPS_MANAGER</option>
-                    <option value="SUPER_ADMIN">SUPER_ADMIN</option>
-                  </Select>
-                  <Button type="submit">
-                    <UserPlus className="h-4 w-4" />
+              <form onSubmit={e => { e.preventDefault(); void run(() => createAdminUser(e), `Create operator ${newEmail} with role ${newRole}?`); }} className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                <label className="min-w-0 text-xs font-semibold text-ink-secondary">Operator email
+                  <Input
+                    className="mt-1"
+                    type="email"
+                    required
+                    disabled={busy}
+                    placeholder="Email"
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                  />
+                </label>
+                <label className="min-w-0 text-xs font-semibold text-ink-secondary">Operator name
+                  <Input
+                    className="mt-1"
+                    required
+                    disabled={busy}
+                    placeholder="Full name"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                  />
+                </label>
+                <label className="min-w-0 text-xs font-semibold text-ink-secondary">Initial password
+                  <Input
+                    className="mt-1"
+                    type="password"
+                    required
+                    minLength={10}
+                    disabled={busy}
+                    placeholder="Password (10+ chars)"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                  />
+                </label>
+                <div className="flex min-w-0 items-end gap-2">
+                  <label className="min-w-0 flex-1 text-xs font-semibold text-ink-secondary">Operator role
+                    <Select className="mt-1" disabled={busy} value={newRole} onChange={(e) => setNewRole(e.target.value)}>
+                      <option value="ANALYST">ANALYST</option>
+                      <option value="SUPPORT_AGENT">SUPPORT_AGENT</option>
+                      <option value="OPS_MANAGER">OPS_MANAGER</option>
+                      <option value="SUPER_ADMIN">SUPER_ADMIN</option>
+                    </Select>
+                  </label>
+                  <Button type="submit" disabled={busy} aria-label="Create operator">
+                    <UserPlus aria-hidden="true" className="h-4 w-4" />
                   </Button>
                 </div>
               </form>
@@ -490,21 +526,26 @@ export function GovernancePanel({
           </Card>
         )}
 
-        <Card>
-          <CardHeader>
+        <Card className="min-w-0">
+          <CardHeader className="flex-wrap">
             <h3 className="text-sm font-semibold text-ink">Admin Operators</h3>
+            <span className="text-xs text-ink-secondary tabular-nums" role="status">
+              Showing {visibleUsers.length} of {adminUsers.length} loaded operators
+            </span>
           </CardHeader>
           <CardContent className="space-y-2 text-xs">
-            {adminUsers.map((u) => (
+            {visibleUsers.length === 0 ? (
+              <p className="py-4 text-center text-ink-muted">No matching records</p>
+            ) : visibleUsers.map((u) => (
               <div
                 key={u.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline px-3 py-2.5"
+                className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline px-3 py-2.5"
               >
-                <div>
-                  <p className="font-semibold text-ink">{u.name}</p>
-                  <p className="font-mono text-ink-muted">{u.email}</p>
+                <div className="min-w-0">
+                  <p className="font-semibold text-ink [overflow-wrap:anywhere]">{u.name}</p>
+                  <p className="font-mono text-ink-muted [overflow-wrap:anywhere]">{u.email}</p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="accent">{u.role}</Badge>
                   <Badge variant={u.isActive ? "verified" : "danger"}>
                     {u.isActive ? "Active" : "Disabled"}
@@ -518,11 +559,11 @@ export function GovernancePanel({
     );
   }
 
-  return (
-    <Card>
-      <CardHeader>
-        <div>
-          <h2 className="text-sm font-semibold text-ink">Business Settings & Safety Gates</h2>
+  return wrapPanel(
+    <Card className="min-w-0">
+      <CardHeader className="flex-wrap">
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold text-ink">Business Settings &amp; Safety Gates</h2>
           <p className="text-xs text-ink-muted">
             Environment safety flags control live Stars billing and live Stock Lara purchases.
           </p>
@@ -556,11 +597,14 @@ export function GovernancePanel({
         )}
 
         {settingsForm && (
-          <form onSubmit={saveSettings} className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
+          <form onSubmit={e => { e.preventDefault(); void run(() => saveSettings(e), "Save these business settings? This does not enable live payments."); }} className="space-y-4">
+            <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label="Brand Name">
                 <Input
-                  disabled={!canWriteSettings}
+                  required
+                  minLength={2}
+                  maxLength={60}
+                  disabled={!canWriteSettings || busy}
                   value={settingsForm.brandName}
                   onChange={(e) =>
                     setSettingsForm({ ...settingsForm, brandName: e.target.value })
@@ -569,7 +613,10 @@ export function GovernancePanel({
               </Field>
               <Field label="Support Handle">
                 <Input
-                  disabled={!canWriteSettings}
+                  required
+                  minLength={2}
+                  maxLength={60}
+                  disabled={!canWriteSettings || busy}
                   value={settingsForm.supportHandle}
                   onChange={(e) =>
                     setSettingsForm({ ...settingsForm, supportHandle: e.target.value })
@@ -579,8 +626,11 @@ export function GovernancePanel({
               <Field label="XTR -> USD Payout Rate">
                 <Input
                   type="number"
+                  required
+                  min="0.0001"
+                  max="1"
                   step="0.0001"
-                  disabled={!canWriteSettings}
+                  disabled={!canWriteSettings || busy}
                   value={settingsForm.xtrUsdPayoutRate}
                   onChange={(e) =>
                     setSettingsForm({ ...settingsForm, xtrUsdPayoutRate: e.target.value })
@@ -590,8 +640,11 @@ export function GovernancePanel({
               <Field label="Supplier Currency FX -> USD">
                 <Input
                   type="number"
+                  required
+                  min="0.0001"
+                  max="100"
                   step="0.0001"
-                  disabled={!canWriteSettings}
+                  disabled={!canWriteSettings || busy}
                   value={settingsForm.supplierFxToUsd}
                   onChange={(e) =>
                     setSettingsForm({ ...settingsForm, supplierFxToUsd: e.target.value })
@@ -601,8 +654,11 @@ export function GovernancePanel({
               <Field label="Default Markup (%)">
                 <Input
                   type="number"
+                  required
+                  min="0"
+                  max="500"
                   step="0.5"
-                  disabled={!canWriteSettings}
+                  disabled={!canWriteSettings || busy}
                   value={settingsForm.defaultMarkupPercentage}
                   onChange={(e) =>
                     setSettingsForm({
@@ -615,8 +671,11 @@ export function GovernancePanel({
               <Field label="Min Profit Margin Floor (%)">
                 <Input
                   type="number"
+                  required
+                  min="0"
+                  max="200"
                   step="0.5"
-                  disabled={!canWriteSettings}
+                  disabled={!canWriteSettings || busy}
                   value={settingsForm.minProfitMarginPct}
                   onChange={(e) =>
                     setSettingsForm({ ...settingsForm, minProfitMarginPct: e.target.value })
@@ -626,8 +685,11 @@ export function GovernancePanel({
               <Field label="Monthly Hosting Cost (USD)">
                 <Input
                   type="number"
+                  required
+                  min="0"
+                  max="10000"
                   step="0.5"
-                  disabled={!canWriteSettings}
+                  disabled={!canWriteSettings || busy}
                   value={settingsForm.monthlyHostingCostUsd}
                   onChange={(e) =>
                     setSettingsForm({
@@ -640,8 +702,11 @@ export function GovernancePanel({
               <Field label="Low Supplier Balance Alert (USD)">
                 <Input
                   type="number"
+                  required
+                  min="0"
+                  max="100000"
                   step="1"
-                  disabled={!canWriteSettings}
+                  disabled={!canWriteSettings || busy}
                   value={settingsForm.lowSupplierBalanceUsd}
                   onChange={(e) =>
                     setSettingsForm({
@@ -654,21 +719,19 @@ export function GovernancePanel({
             </div>
             <Field label="Terms & Conditions">
               <Textarea
-                disabled={!canWriteSettings}
+                disabled
                 value={settingsForm.termsText}
-                onChange={(e) =>
-                  setSettingsForm({ ...settingsForm, termsText: e.target.value })
-                }
               />
             </Field>
+            <p className="text-xs text-ink-muted">Terms editing requires a versioned release; contact the owner.</p>
             {canWriteSettings ? (
-              <Button type="submit">
-                <Save className="h-4 w-4" />
+              <Button type="submit" disabled={busy}>
+                <Save aria-hidden="true" className="h-4 w-4" />
                 Save Business Settings
               </Button>
             ) : (
               <p className="flex items-center gap-1.5 text-xs text-ink-muted">
-                <Shield className="h-4 w-4" />
+                <Shield aria-hidden="true" className="h-4 w-4" />
                 Only SUPER_ADMIN may modify business settings.
               </p>
             )}
@@ -681,18 +744,14 @@ export function GovernancePanel({
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-hairline bg-subtle p-3.5">
+    <div className="min-w-0 rounded-xl border border-hairline bg-subtle p-3.5">
       <p className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">{label}</p>
-      <p className="mt-1 font-mono text-base font-semibold text-ink tabular-nums">{value}</p>
+      <p className="mt-1 font-mono text-base font-semibold text-ink tabular-nums [overflow-wrap:anywhere]">{value}</p>
     </div>
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <label className="mb-1 block text-xs font-semibold text-ink-secondary">{label}</label>
-      {children}
-    </div>
-  );
+function Field({ label, children }: { label: string; children: React.ReactElement<{ id?: string }> }) {
+  const id = React.useId();
+  return <div className="min-w-0"><label htmlFor={id} className="mb-1 block text-xs font-semibold text-ink-secondary">{label}</label>{React.cloneElement(children, { id })}</div>;
 }

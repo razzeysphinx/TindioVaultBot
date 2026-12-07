@@ -166,6 +166,13 @@ export async function processRefundRequest(
     throw new Error("Cannot approve refund without verified PaymentTransaction");
   }
 
+  const isDevSimulatedCharge = payment.telegramPaymentChargeId.startsWith("DEV-SIM-");
+  if (!isDevSimulatedCharge && (!params.livePaymentsEnabled || !params.telegramRefundFn)) {
+    throw new Error(
+      "Real Telegram refund capability is unavailable. No refund was processed; verify configuration before proceeding."
+    );
+  }
+
   const claim = await prisma.refundRequest.updateMany({
     where: { id: refundReq.id, status: "PENDING" },
     data: {
@@ -179,7 +186,6 @@ export async function processRefundRequest(
     throw new Error("Refund request already claimed by another operator");
   }
 
-  const isDevSimulatedCharge = payment.telegramPaymentChargeId.startsWith("DEV-SIM-");
   const shouldCallTelegramRefund = !isDevSimulatedCharge && Boolean(params.livePaymentsEnabled);
 
   if (shouldCallTelegramRefund) {
