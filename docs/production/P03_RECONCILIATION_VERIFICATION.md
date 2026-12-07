@@ -2,8 +2,14 @@
 
 - **Branch:** `production/03-financial-reconciliation`
 - **Baseline:** `575447bc39ffbff06323e6a5422947bbbbf8a864` (`575447b`, `production/02-checkout-safety`)
+- **Verified code & test commits:**
+  - `23fa612` (`23fa612` + `c6c2910` + `4c41a8f` + `70b3e76a89468907e1e8c71ee2e29c1778c31a82` / `70b3e76`) — Schema migration `0004_financial_reconciliation`, core durable refund & read-only ledger services, admin reconciliation routes & UI, `FULFILLED` delivery reveal gates, unit, real PG 16 / Redis 7 concurrency & trigger crash-recovery suites, and Playwright regression tests
+  - `32426ab` — Operator runbook (`P03_RECONCILIATION_RUNBOOK.md`) and initial verification report
 - **Safety Posture:** `ENABLE_LIVE_PAYMENTS=false`, `ENABLE_TELEGRAM_LEDGER_READS=false`, `ENABLE_LIVE_SUPPLIER_PURCHASES=false`, `SUPPLIER_ADAPTER_MODE=mock`, `SUPPLIER_API_DOCS_VERIFIED=false`, `SUPPLIER_LIVE_CONTRACT_CONFIRMED=false`, `SUPPLIER_CATALOG_COMPLETE_CONFIRMED=false` (live payments, live supplier purchases, and live Telegram ledger reads disabled; no real Telegram HTTP calls or supplier purchases executed).
-- **Verified CI Status:** Pending final commit SHA & GitHub Actions links (will be populated after pushing code/tests and confirming CI green).
+- **Verified CI Run ([Run 47780412021](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47780412021) on `70b3e76`):**
+  - `verify` ([Job 146497737277](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47780412021/job/146497737277)) — **`success`** (`lint` 0, `typecheck` 5/5 Done, Vitest `6/6` files / `41/41` passed / `0` skipped in `4.44s`, `pnpm build` Done, Playwright `69/69` passed / `0` skipped in `2.8m`)
+  - `postgres-redis-worker` ([Job 146497737230](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47780412021/job/146497737230)) — **`success`** (`postgres:16` + `redis:7` containers, `db:deploy` applied `0001_init`–`0004_financial_reconciliation`, Vitest `bullmq-redis.integration.test.ts` `1/1` file / `10/10` passed / `0` skipped in `2.60s` with `TINDIOVAULT_REQUIRE_REDIS_TESTS=true`)
+  - `dependency-audit` ([Job 146497736807](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47780412021/job/146497736807)) — **`success`** (`pnpm audit --audit-level high`: `No known vulnerabilities found`)
 
 ---
 
