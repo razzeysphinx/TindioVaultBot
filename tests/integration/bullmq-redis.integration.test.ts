@@ -348,8 +348,8 @@ describe.skipIf(!(pgReady && redisReady))(
       // 3. pollStockLaraChanges advances cursor on success and leaves cursor unchanged on error
       await prisma.supplierSyncCursor.upsert({
         where: { id: "stock-lara" },
-        update: { cursor: BigInt(0) },
-        create: { id: "stock-lara", cursor: BigInt(0) }
+        update: { cursor: BigInt(0), lastPolledAt: new Date() },
+        create: { id: "stock-lara", cursor: BigInt(0), lastPolledAt: new Date() }
       });
 
       let failChanges = false;
@@ -402,7 +402,7 @@ describe.skipIf(!(pgReady && redisReady))(
       }
       await prisma.supplierSyncCursor.update({
         where: { id: "stock-lara" },
-        data: { cursor: BigInt(0) }
+        data: { cursor: BigInt(0), lastPolledAt: null }
       });
     });
 
@@ -1735,7 +1735,7 @@ describe.skipIf(!(pgReady && redisReady))(
                 events: Array.from({ length: 500 }, (_, i) => ({ event_id: `evt_${i}`, event_type: "stock.updated", timestamp: 27 })),
                 count: 500, cursor: 27, server_time: 28
               }), { status: 200 });
-              if (["queue_fail", "retention_gap", "saturated", "initial"].includes(pollScenario)) {
+              if (pollScenario === "queue_fail") {
                 return new Response(
                   JSON.stringify({ events: [{ event_type: "order.completed", product_id: "x" }], cursor: 25 }),
                   { status: 200 }
@@ -1748,7 +1748,7 @@ describe.skipIf(!(pgReady && redisReady))(
             }
             if (url.endsWith("/products")) {
               productsCalls++;
-              if (pollScenario === "queue_fail") {
+              if (["queue_fail", "retention_gap", "saturated", "initial"].includes(pollScenario)) {
                 return new Response(
                   JSON.stringify({
                     success: true,
