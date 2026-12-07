@@ -442,7 +442,7 @@ describe("StockLaraAdapter purchase, uncertainty, and reconciliation contracts",
     });
   });
 
-  it("handles pending_manual, definitive rejections, and marks 5xx/429/network/malformed responses UNCERTAIN", async () => {
+  it("handles pending_manual and treats post-submission errors as uncertain", async () => {
     const manualAdapter = makeAdapter(async (input) => {
       const url = String(input);
       return (
@@ -477,7 +477,7 @@ describe("StockLaraAdapter purchase, uncertainty, and reconciliation contracts",
         expectedMaxUnitCostUsd: 10,
         buyerInfo: "@buyer"
       })
-    ).toMatchObject({ outcome: "DEFINITIVE_FAILURE", errorCode: "SUPPLIER_OUT_OF_STOCK" });
+    ).toMatchObject({ outcome: "UNCERTAIN", errorCode: "SUPPLIER_OUT_OF_STOCK" });
 
     for (const badPurchase of [
       () => Promise.resolve(jsonResponse(500, { error: "Internal Server Error" })),
@@ -621,5 +621,82 @@ describe("StockLaraAdapter purchase, uncertainty, and reconciliation contracts",
     expect(adapter.verifyWebhookSignature(body, `sha256=${sigHex}`, nowTs)).toBe(true);
     expect(adapter.verifyWebhookSignature(body, `sha256=${sigHex}`, "1000000000")).toBe(false);
     expect(adapter.verifyWebhookSignature(body, "sha256=deadbeef", nowTs)).toBe(false);
+  });
+});
+
+describe("P05 final supplier change and purchase regressions", () => {
+  it("requests a bounded page and reports saturation", async () => {
+    let search = "";
+    const adapter = makeAdapter(async (input) => {
+      search = new URL(String(input)).search;
+      return jsonResponse(200, { events: [
+        { event_id: "evt_a", event_type: "stock.sold", timestamp: 11 },
+        { event_id: "evt_b", event_type: "stock.added", timestamp: 11 }
+      ], count: 2, cursor: 11, server_time: 12 });
+    });
+    const result = await adapter.listChanges(10, 2);
+    expect(search).toBe("?since=10&limit=2");
+    expect(result).toMatchObject({ cursor: 11, pageSaturated: true });
+    expect(result.events).toHaveLength(2);
+    await expect(adapter.listChanges(10, 501)).rejects.toThrow(/page limit/);
+  });
+
+  it("rejects partial and contradictory change pages", async () => {
+    for (const [status, body] of [
+      [206, { events: [], cursor: 11 }],
+      [200, { success: false, events: [], cursor: 11 }],
+      [200, { events: [], count: 1, cursor: 11 }],
+      [200, { events: [], cursor: 12, server_time: 11 }],
+      [200, { events: [{ event_type: "stock.sold", timestamp: 10 }], cursor: 11 }],
+      [200, { events: [{ event_type: "stock.sold" }], cursor: 10 }]
+    ] as const) {
+      const adapter = makeAdapter(async () => jsonResponse(status, body));
+      await expect(adapter.listChanges(10)).rejects.toThrow(/change/i);
+    }
+  });
+
+  it("keeps the purchase key and treats documented POST errors as uncertain", async () => {
+    for (const [error, code] of [
+      ["Insufficient balance", "SUPPLIER_INSUFFICIENT_BALANCE"],
+      ["Not enough stock", "SUPPLIER_OUT_OF_STOCK"],
+      ["Product not found", "SUPPLIER_PRODUCT_NOT_FOUND"]
+    ] as const) {
+      let posts = 0;
+      const adapter = makeAdapter(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/product/p05_fixture")) return jsonResponse(200, { success: true, product: { id: "p05_fixture", your_price: 1, stock: 2, is_manual: false } });
+        if (url.endsWith("/balance")) return jsonResponse(200, { balance: 100 });
+        if (url.endsWith("/purchase")) {
+          posts++;
+          expect(init?.method).toBe("POST");
+          expect(new Headers(init?.headers).get("Idempotency-Key")).toBe("p05-fixture-unique-key");
+          return jsonResponse(400, { error });
+        }
+        throw new Error("Unexpected fixture path");
+      });
+      const result = await adapter.createOrder({ internalOrderId: "fixture-order", idempotencyKey: "p05-fixture-unique-key", supplierProductId: "p05_fixture", quantity: 1, expectedMaxUnitCostUsd: 1, buyerInfo: "@fixture" });
+      expect(result).toMatchObject({ outcome: "UNCERTAIN", errorCode: code });
+      expect(posts).toBe(1);
+      expect(adapter.supportsIdempotentCreate()).toBe(false);
+    }
+  });
+
+  it("accepts a documented completed response with reference after one POST", async () => {
+    let posts = 0;
+    const adapter = makeAdapter(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/product/p05_fixture")) return jsonResponse(200, { success: true, product: { id: "p05_fixture", your_price: 1, stock: 2, is_manual: false } });
+      if (url.endsWith("/balance")) return jsonResponse(200, { balance: 100 });
+      if (url.endsWith("/purchase")) {
+        posts++;
+        expect(new Headers(init?.headers).get("Idempotency-Key")).toBe("p05-completed-key");
+        return jsonResponse(200, { success: true, status: "completed", order_id: "sl_p05_1", codes: ["FIXTURE-CODE"], total_price: 1 });
+      }
+      throw new Error("Unexpected fixture path");
+    });
+    expect(await adapter.createOrder({ internalOrderId: "fixture-order", idempotencyKey: "p05-completed-key", supplierProductId: "p05_fixture", quantity: 1, expectedMaxUnitCostUsd: 1, buyerInfo: "@fixture" })).toMatchObject({
+      outcome: "FULFILLED", supplierOrderId: "sl_p05_1", deliveryPayload: { codes: ["FIXTURE-CODE"] }, unitCostDecimal: 1
+    });
+    expect(posts).toBe(1);
   });
 });

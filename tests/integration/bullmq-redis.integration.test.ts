@@ -1705,12 +1705,14 @@ describe.skipIf(!(pgReady && redisReady))(
         // Verify pollStockLaraChanges edge invariants: empty events skips sync, regression & failed sync never advance cursor
         await prisma.supplierSyncCursor.upsert({
           where: { id: "stock-lara" },
-          update: { cursor: BigInt(10) },
-          create: { id: "stock-lara", cursor: BigInt(10) }
+          update: { cursor: BigInt(10), lastPolledAt: new Date() },
+          create: { id: "stock-lara", cursor: BigInt(10), lastPolledAt: new Date() }
         });
 
         let productsCalls = 0;
-        let pollScenario: "empty" | "regress" | "sync_fail" | "queue_fail" = "empty";
+        let pollScenario: "empty" | "regress" | "sync_fail" | "queue_fail" | "retention_gap" | "saturated" | "initial" = "empty";
+        let changeReads = 0;
+        let purchasePosts = 0;
         const edgeAdapter = new StockLaraAdapter({
           credentials: { baseUrl: "https://larastock.store/api/p05-cursor", apiKey: "sk_test_cursor_p05_12345" },
           docsVerified: true,
@@ -1720,12 +1722,20 @@ describe.skipIf(!(pgReady && redisReady))(
           balanceJsonPath: "balance",
           timeoutMs: 2000,
           rateLimitRps: 50,
-          fetcher: async (input) => {
+          fetcher: async (input, init) => {
             const url = String(input);
+            if (init?.method === "POST") purchasePosts++;
             if (url.includes("/changes?")) {
+              expect(url).toContain("limit=500");
+              changeReads++;
               if (pollScenario === "empty") return new Response(JSON.stringify({ events: [], cursor: 14 }), { status: 200 });
               if (pollScenario === "regress") return new Response(JSON.stringify({ events: [], cursor: 5 }), { status: 200 });
-              if (pollScenario === "queue_fail") {
+              if (pollScenario === "retention_gap" || pollScenario === "initial") return new Response(JSON.stringify({ events: [], cursor: 26 }), { status: 200 });
+              if (pollScenario === "saturated") return new Response(JSON.stringify({
+                events: Array.from({ length: 500 }, (_, i) => ({ event_id: `evt_${i}`, event_type: "stock.updated", timestamp: 27 })),
+                count: 500, cursor: 27, server_time: 28
+              }), { status: 200 });
+              if (["queue_fail", "retention_gap", "saturated", "initial"].includes(pollScenario)) {
                 return new Response(
                   JSON.stringify({ events: [{ event_type: "order.completed", product_id: "x" }], cursor: 25 }),
                   { status: 200 }
@@ -1791,6 +1801,48 @@ describe.skipIf(!(pgReady && redisReady))(
         try {
           await expect(pollStockLaraChanges(edgeAdapter)).rejects.toThrow(/Queue offline/);
           expect(Number((await prisma.supplierSyncCursor.findUniqueOrThrow({ where: { id: "stock-lara" } })).cursor)).toBe(14);
+          let reconcileCalls = 0;
+          queue.add = (async () => {
+            reconcileCalls++;
+            return {} as Awaited<ReturnType<typeof queue.add>>;
+          }) as typeof queue.add;
+          await prisma.supplierSyncCursor.update({
+            where: { id: "stock-lara" },
+            data: { lastPolledAt: new Date(Date.now() - 25 * 60 * 60 * 1000) }
+          });
+          pollScenario = "retention_gap";
+          const beforeRecoveryProducts = productsCalls;
+          await pollStockLaraChanges(edgeAdapter);
+          expect(productsCalls).toBeGreaterThan(beforeRecoveryProducts);
+          expect(reconcileCalls).toBe(1);
+          expect(Number((await prisma.supplierSyncCursor.findUniqueOrThrow({ where: { id: "stock-lara" } })).cursor)).toBe(26);
+          const recoveryAudits = await prisma.auditLog.count({ where: { action: "SUPPLIER_EVENT_HISTORY_REVIEW_REQUIRED", targetId: "stock-lara" } });
+          expect(recoveryAudits).toBeGreaterThan(0);
+
+          pollScenario = "saturated";
+          await expect(pollStockLaraChanges(edgeAdapter)).rejects.toThrow(/page saturated/);
+          expect(Number((await prisma.supplierSyncCursor.findUniqueOrThrow({ where: { id: "stock-lara" } })).cursor)).toBe(26);
+          expect(reconcileCalls).toBe(2);
+          expect(await prisma.auditLog.count({ where: { action: "SUPPLIER_EVENT_HISTORY_REVIEW_REQUIRED", targetId: "stock-lara" } })).toBe(recoveryAudits + 1);
+
+          await prisma.supplierSyncCursor.update({
+            where: { id: "stock-lara" }, data: { cursor: BigInt(0), lastPolledAt: null }
+          });
+          pollScenario = "initial";
+          await pollStockLaraChanges(edgeAdapter);
+          expect(Number((await prisma.supplierSyncCursor.findUniqueOrThrow({ where: { id: "stock-lara" } })).cursor)).toBe(26);
+          expect(reconcileCalls).toBe(3);
+          expect(changeReads).toBeGreaterThanOrEqual(7);
+          expect(purchasePosts).toBe(0);
+
+          await prisma.supplierSyncCursor.update({
+            where: { id: "stock-lara" },
+            data: { cursor: BigInt(14), lastPolledAt: new Date(Date.now() - 25 * 60 * 60 * 1000) }
+          });
+          queue.add = (async () => { throw new Error("Queue offline"); }) as typeof queue.add;
+          pollScenario = "retention_gap";
+          await expect(pollStockLaraChanges(edgeAdapter)).rejects.toThrow(/Queue offline/);
+          expect(Number((await prisma.supplierSyncCursor.findUniqueOrThrow({ where: { id: "stock-lara" } })).cursor)).toBe(14);
         } finally {
           queue.add = origAdd;
           process.env = prevEnv;
@@ -1803,7 +1855,7 @@ describe.skipIf(!(pgReady && redisReady))(
         });
         await prisma.supplierSyncCursor.updateMany({
           where: { id: "stock-lara" },
-          data: { cursor: BigInt(0) }
+          data: { cursor: BigInt(0), lastPolledAt: null }
         });
         await second.$disconnect();
       }

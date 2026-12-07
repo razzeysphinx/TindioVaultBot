@@ -1,5 +1,21 @@
 # Production P05 Stock Lara Contract Verification & Hardening — TindioVault
 
+## Final contract alignment — 2026-12-07
+
+This section supersedes the earlier pre-probe status and claims below. The owner reported a successful read-only probe: four GET requests, 75 catalog products, one validated product detail, a nonnegative numeric balance path, and 12 change events with a nonnegative cursor. The owner-supplied API document states USD prices, hidden-product exclusion, same-key purchase deduplication, order references, manual and pending-verification states, raw-body HMAC webhook signing, 30 requests/minute/API key, and 24-hour event retention. These are **DOCUMENTED** or **OWNER_READ_SHAPE_PASS** evidence, not independently reproduced real purchase, resale, wallet or crash-recovery proof. The source document contained credentials and is intentionally not copied here.
+
+The final source alignment changes three post-POST supplier error classifications to `UNCERTAIN` while retaining definitive preflight rejection; keeps automatic re-POST disabled; bounds `/changes` to 500 events with strict response consistency checks; and has the worker refresh catalog, queue order reconciliation and audit initial baselines, retention gaps and saturated pages. Saturation preserves the cursor for operator review. A gap cannot recover expired events. No live gate is enabled.
+
+The final [contract matrix](./P05_SUPPLIER_CONTRACT_MATRIX.md) separates documented guarantees, owner-reported reads, mock tests and remaining unverified behavior. The original credentials need another rotation if still active; no rotation or probe rerun is assumed. The owner should remove temporary `p05.env` privately if no longer needed. No real request was made by this implementation.
+
+### Final verification results
+
+Pending final CI results on the final commit. Locally after the source edits: `pnpm build:packages`, `pnpm lint`, `pnpm typecheck`, non-Redis Vitest (56 passed) and `pnpm build` passed. Docker was unavailable for local PostgreSQL/Redis execution; `pnpm audit --audit-level high` could not reach the registry (EACCES). CI must establish the real 13-test PostgreSQL/Redis suite, dependency audit and Playwright status. The prior baseline was 52 ordinary + 13 real PG/Redis + 70 browser = 135 tests; final regressions add four unit tests and scenarios inside the existing real-PG test.
+
+### Remaining launch blockers
+
+Written provider confirmation or authorized controlled sandbox evidence is still needed for wallet denomination/fees, `store_price` debit fallback, no-debit POST error semantics, idempotency replay scope/retention, same-second paging, atomic max-price control, historical key lookup and SKU resale licenses. P06 must provide a shared rolling API-key quota across web/bot/worker, Redis outage fail closed, account isolation, alert throttling and durable readiness metrics. Webhooks require replay-resistant staging proof. Live payments, purchases, webhooks and Telegram ledger access remain disabled; no merge, deployment or P06 work is part of this alignment.
+
 - **Branch:** `production/05-stock-lara-verification`
 - **Baseline:** `826b5d7cc4f917e2447413226efdde25d58825c0` (`826b5d7`, `production/04-versioned-terms`)
 - **Milestone Separation (Explicit Disclosure):**
@@ -73,9 +89,10 @@
 ### Ambiguous Purchase / Sync Anomaly / Cost Overrun Incident Procedure
 1. **Pause New Sales Immediately:** Trigger **Pause New Sales** in `/admin` (or set `ENABLE_LIVE_PAYMENTS="false"` and `ENABLE_LIVE_SUPPLIER_PURCHASES="false"` and restart services).
 2. **Preserve Payment & Never RetryBlindly:** Leave verified `PaymentTransaction` intact; never call `POST /purchase` again or trigger auto-refund while `Order.status` is `UNCERTAIN` or `SUPPLIER_PROCESSING`.
-3. **Inspect Supplier Portal Manually:** Match the order in the merchant portal by timestamp, SKU, amount, or `Idempotency-Key`/supplier ref and capture a private non-secret incident note in Admin Review.
+3. **Inspect Supplier Portal Manually:** Use a verified supplier order reference and portal evidence; do not automatically match by timestamp, SKU, amount or idempotency key. Capture only a private non-secret incident note in Admin Review.
 4. **Reconcile or Refund Strictly After Confirmed Evidence:** Commit fulfillment ONLY upon confirmed supplier delivery (storing encrypted delivery + realized cost), or process refund ONLY upon confirmed supplier non-purchase / non-debit evidence. Never paste supplier credentials, merchant paths, or delivered keys/codes into customer support tickets.
 5. **Empty-Catalog Sync Failure:** If live `/products` returns empty (`FAILED` log), keep sales paused, confirm catalog status with supplier support, and review/re-authorize SKUs manually before resuming — never flip completeness flags to bypass the check.
+6. **Saturated Page or Retention Gap:** Preserve the cursor and audit evidence, pause sales if backlog persists, refresh authoritative catalog, and reconcile open orders by verified reference. A queued job is not settled proof. Never reset the cursor, blindly re-POST or auto-refund based on absence.
 
 ### Rollback
 - In mock staging (`SUPPLIER_ADAPTER_MODE="mock"`), revert P05 commits safely if needed; preserve all P01–P04 PostgreSQL tables, financial records, and `TermsAcceptance` audit history cleanly, and **never** redeploy older writers with optimistic `supportsIdempotentCreate() === true` or retryable purchase loops.

@@ -84,15 +84,19 @@ const wrappedOrderDetail = z.object({
   order: orderDetail
 });
 
+const changeEpoch = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const changesResponse = z.object({
-  events: z.array(
-    z.object({
-      event_type: z.string(),
-      product_id: identifier.optional(),
-      data: z.unknown().optional()
-    })
-  ),
-  cursor: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
+  success: z.boolean().optional(),
+  events: z.array(z.object({
+    event_type: z.string().min(1).max(128),
+    event_id: z.string().min(1).max(256).optional(),
+    timestamp: changeEpoch.optional(),
+    product_id: identifier.optional(),
+    data: z.unknown().optional()
+  })).max(500),
+  cursor: changeEpoch,
+  count: z.number().int().nonnegative().max(500).optional(),
+  server_time: changeEpoch.optional()
 });
 
 export interface DistributedAcquireFn {
@@ -168,7 +172,7 @@ export class StockLaraAdapter implements SupplierAdapter {
   }
 
   supportsIdempotentCreate(): boolean {
-    // A client-sent header is not a server-side idempotency guarantee.
+    // Provider documents same-key deduplication. Automatic re-POST remains disabled until scoped replay/retention and crash recovery are verified.
     return false;
   }
 
@@ -493,8 +497,7 @@ export class StockLaraAdapter implements SupplierAdapter {
       return uncertain("PURCHASE_TRANSPORT_OR_PARSE_ERROR");
     }
 
-    // Never blindly retry. Only classify supplier-declared documented rejections as definitive;
-    // 429, 5xx, 3xx and all unrecognized responses remain uncertain.
+    // Once POST may have reached the provider, no error string proves absence of debit. Preserve uncertain outcomes; do not retry automatically.
     if (
       r.status >= 500 ||
       r.status === 429 ||
@@ -519,13 +522,13 @@ export class StockLaraAdapter implements SupplierAdapter {
       (r.status < 300 || r.status === 400 || r.status === 404 || r.status === 409 || r.status === 422)
     ) {
       if (error.data.error === "Insufficient balance") {
-        return rejected("SUPPLIER_INSUFFICIENT_BALANCE");
+        return uncertain("SUPPLIER_INSUFFICIENT_BALANCE");
       }
       if (error.data.error === "Not enough stock") {
-        return rejected("SUPPLIER_OUT_OF_STOCK");
+        return uncertain("SUPPLIER_OUT_OF_STOCK");
       }
       if (error.data.error === "Product not found") {
-        return rejected("SUPPLIER_PRODUCT_NOT_FOUND");
+        return uncertain("SUPPLIER_PRODUCT_NOT_FOUND");
       }
     }
 
@@ -626,20 +629,32 @@ export class StockLaraAdapter implements SupplierAdapter {
     throw new Error("Unmapped supplier order status; operator review required");
   }
 
-  async listChanges(since: number) {
+  async listChanges(since: number, limit?: number) {
     if (!Number.isSafeInteger(since) || since < 0) {
       throw new Error("Invalid change cursor");
     }
-    const parsed = changesResponse.safeParse(await this.get(`/changes?since=${since}`));
-    if (!parsed.success || parsed.data.cursor < since) {
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
+      throw new Error("Invalid change page limit");
+    }
+    const requestedLimit = limit ?? 100;
+    const path = `/changes?since=${since}${limit === undefined ? "" : `&limit=${limit}`}`;
+    const response = await this.request("GET", path);
+    if (response.status !== 200) throw new Error(`Supplier change read failed (HTTP ${response.status})`);
+    const parsed = changesResponse.safeParse(response.body);
+    if (!parsed.success) throw new Error("Unexpected supplier change response");
+    const d = parsed.data;
+    if (d.success === false || d.cursor < since || d.events.length > requestedLimit ||
+        (d.count !== undefined && d.count !== d.events.length) ||
+        (d.server_time !== undefined && d.cursor > d.server_time) ||
+        d.events.some(e => e.timestamp !== undefined && (e.timestamp <= since || e.timestamp > d.cursor))) {
       throw new Error("Unexpected supplier change response");
     }
+    // A nonempty page must make progress. Equal-cursor behavior otherwise risks looping or skipping ties.
+    if (d.events.length > 0 && d.cursor === since) throw new Error("Unexpected supplier change response");
     return {
-      cursor: parsed.data.cursor,
-      events: parsed.data.events.map((e) => ({
-        type: e.event_type,
-        productId: e.product_id
-      }))
+      cursor: d.cursor,
+      events: d.events.map(e => ({ type: e.event_type, productId: e.product_id })),
+      pageSaturated: d.events.length === requestedLimit
     };
   }
 
