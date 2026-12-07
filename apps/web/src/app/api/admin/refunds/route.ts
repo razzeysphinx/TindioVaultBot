@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { redactString } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
 import { requireAdminSession } from "@/lib/server-auth";
 
@@ -10,11 +11,18 @@ export async function GET(req: NextRequest) {
     orderBy: { createdAt: "desc" },
     take: 100,
     select: {
-      id: true, status: true, requestedXtr: true, reason: true, externalRefundError: true, createdAt: true,
+      id: true, status: true, requestedXtr: true, reason: true, externalRefundError: true,
+      refundClaimedAt: true, externalConfirmedAt: true, externalEvidenceSource: true, createdAt: true,
       user: { select: { telegramId: true, username: true, firstName: true } },
       order: { select: { orderNumber: true, status: true, totalXtr: true } }
     }
   });
 
-  return NextResponse.json({ ok: true, refunds }, { headers: { "Cache-Control": "private, no-store" } });
+  return NextResponse.json({
+    ok: true,
+    refunds: refunds.map((r) => ({
+      ...r,
+      externalRefundError: r.externalRefundError ? redactString(r.externalRefundError) : null
+    }))
+  }, { headers: { "Cache-Control": "private, no-store" } });
 }

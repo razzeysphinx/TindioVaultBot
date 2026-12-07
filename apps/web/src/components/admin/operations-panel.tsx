@@ -9,6 +9,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input, Select } from "@/components/ui/input";
 import { formatUsd, formatXtr } from "@/lib/utils";
 import { PanelStatus, readAdmin, requireList, useAdminActions, useAdminRead } from "./admin-panel-state";
+import { LedgerReconciliation } from "./ledger-reconciliation";
 
 interface AdminOrderRow {
   id: string;
@@ -22,6 +23,9 @@ interface AdminOrderRow {
   requiresManualReview: boolean;
   failureReason: string | null;
   supplierOrderId: string | null;
+  preCheckoutApprovedAt?: string | null;
+  paidAt?: string | null;
+  expiresAt?: string | null;
   createdAt: string;
   user: { telegramId: string; username: string | null };
   items: Array<{
@@ -64,6 +68,9 @@ interface AdminRefundRow {
   requestedXtr: number;
   reason: string;
   externalRefundError?: string | null;
+  refundClaimedAt?: string | null;
+  externalConfirmedAt?: string | null;
+  externalEvidenceSource?: string | null;
   createdAt: string;
   order: { orderNumber: string; status: string };
   user: { telegramId: string; username: string | null };
@@ -175,17 +182,17 @@ export function OperationsPanel({
     }
   }
 
-  async function markReviewed(orderId: string) {
+  async function markReviewed(orderId: string, clearManualReview = true) {
     if (reviewNote.trim().length < 3 || reviewNote.trim().length > 400) return;
     try {
       const res = await fetch("/api/admin/orders", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orderId, reviewNote: reviewNote.trim() })
+        body: JSON.stringify({ orderId, reviewNote: reviewNote.trim(), clearManualReview })
       });
       const json = (await res.json()) as { error?: { message: string } };
       if (!res.ok) throw new Error(json.error?.message ?? "Failed");
-      onFeedback("success", "Order marked as reviewed");
+      onFeedback("success", clearManualReview ? "Order marked as reviewed" : "Operator note saved");
       setInspectOrder(null);
       setReviewNote("");
       await load();
@@ -264,12 +271,24 @@ export function OperationsPanel({
               {duplicateReviews.map((d) => (
                 <div
                   key={d.telegramChargeId}
-                  className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-danger-bg px-3 py-2 text-danger"
+                  className="min-w-0 space-y-2 rounded-lg border border-rose-200 bg-danger-bg p-3 text-danger"
                 >
-                  <span className="min-w-0 font-mono [overflow-wrap:anywhere]">
-                    Charge {d.telegramChargeId} · Order {d.orderId} · TG {d.telegramId}
-                  </span>
-                  <span className="font-mono font-semibold tabular-nums">{formatXtr(d.amountXtr)}</span>
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <span className="min-w-0 font-mono [overflow-wrap:anywhere]">
+                      Charge {d.telegramChargeId} · Order {d.orderId} · TG {d.telegramId}
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums">{formatXtr(d.amountXtr)}</span>
+                  </div>
+                  {canRefund && (
+                    <LedgerReconciliation
+                      key={d.telegramChargeId}
+                      endpoint="/api/admin/orders/duplicate-payment/reconcile"
+                      mode="duplicate"
+                      chargeId={d.telegramChargeId}
+                      disabled={busy}
+                      onRefresh={() => void load()}
+                    />
+                  )}
                 </div>
               ))}
             </CardContent>
@@ -314,6 +333,7 @@ export function OperationsPanel({
                         <p className="font-mono font-semibold text-ink [overflow-wrap:anywhere]">{o.orderNumber}</p>
                         <p className="text-[11px] text-ink-muted [overflow-wrap:anywhere]">
                           {o.source} · TG {o.user.telegramId}
+                          {o.status === "AWAITING_PAYMENT" && o.preCheckoutApprovedAt ? " · Approved awaiting confirmation" : ""}
                         </p>
                       </td>
                       <td className="px-4 py-3">
@@ -372,6 +392,14 @@ export function OperationsPanel({
                     {inspectOrder.supplierOrderId ?? "No supplier reference provided"}
                   </span>
                 </div>
+                {inspectOrder.preCheckoutApprovedAt && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-ink-secondary">Pre-checkout Approved</span>
+                    <span className="font-mono text-ink">
+                      {new Date(inspectOrder.preCheckoutApprovedAt).toLocaleString()}
+                    </span>
+                  </div>
+                )}
                 {inspectOrder.failureReason && (
                   <div className="rounded-lg bg-danger-bg p-3 text-danger [overflow-wrap:anywhere]">
                     {inspectOrder.failureReason}
@@ -419,26 +447,72 @@ export function OperationsPanel({
                       </Button>
                     )}
 
-                    {inspectOrder.requiresManualReview && (
-                      <div className="space-y-2 pt-2">
-                        <Input
-                          aria-label="Operator resolution note"
-                          maxLength={400}
-                          disabled={busy}
-                          placeholder="Operator resolution note..."
-                          value={reviewNote}
-                          onChange={(e) => setReviewNote(e.target.value)}
-                        />
-                        <Button
-                          variant="outline"
-                          className="w-full"
-                          disabled={busy || reviewNote.trim().length < 3 || reviewNote.trim().length > 400}
-                          onClick={() => void run(() => markReviewed(inspectOrder.id), `Mark ${inspectOrder.orderNumber} reviewed? This does not resolve its payment or delivery status.`)}
-                        >
-                          Mark Reviewed
-                        </Button>
-                      </div>
+                    {canReconcile && inspectOrder && !inspectOrder.paidAt && ["AWAITING_PAYMENT", "EXPIRED"].includes(inspectOrder.status) && (
+                      <LedgerReconciliation
+                        key={inspectOrder.id}
+                        endpoint={`/api/admin/orders/${encodeURIComponent(inspectOrder.id)}/payment-reconcile`}
+                        mode="checkout"
+                        disabled={busy}
+                        onRefresh={() => {
+                          setInspectOrder(null);
+                          void load();
+                        }}
+                      />
                     )}
+
+                    {(inspectOrder.requiresManualReview ||
+                      (inspectOrder.status === "AWAITING_PAYMENT" && Boolean(inspectOrder.preCheckoutApprovedAt))) && (() => {
+                      const clearBlocked =
+                        ["PAID_VERIFIED", "UNCERTAIN", "SUPPLIER_PROCESSING"].includes(inspectOrder.status) ||
+                        (inspectOrder.status === "AWAITING_PAYMENT" && Boolean(inspectOrder.preCheckoutApprovedAt));
+                      return (
+                        <div className="space-y-2 pt-2">
+                          <Input
+                            aria-label="Operator resolution note"
+                            maxLength={400}
+                            disabled={busy}
+                            placeholder="Operator resolution note..."
+                            value={reviewNote}
+                            onChange={(e) => setReviewNote(e.target.value)}
+                          />
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              variant="outline"
+                              className="min-w-0 flex-1"
+                              disabled={busy || reviewNote.trim().length < 3 || reviewNote.trim().length > 400}
+                              onClick={() =>
+                                void run(
+                                  () => markReviewed(inspectOrder.id, false),
+                                  `Save operator note for ${inspectOrder.orderNumber}? Hold and payment status remain unchanged.`
+                                )
+                              }
+                            >
+                              Save Note Only
+                            </Button>
+                            {inspectOrder.requiresManualReview && (
+                              <Button
+                                variant="outline"
+                                className="min-w-0 flex-1"
+                                disabled={
+                                  busy ||
+                                  clearBlocked ||
+                                  reviewNote.trim().length < 3 ||
+                                  reviewNote.trim().length > 400
+                                }
+                                onClick={() =>
+                                  void run(
+                                    () => markReviewed(inspectOrder.id, true),
+                                    `Mark ${inspectOrder.orderNumber} reviewed? This does not resolve its payment or delivery status.`
+                                  )
+                                }
+                              >
+                                Mark Reviewed
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -518,45 +592,60 @@ export function OperationsPanel({
               return (
                 <div
                   key={r.id}
-                  className="flex min-w-0 flex-col justify-between gap-3 rounded-xl border border-hairline p-4 sm:flex-row sm:items-center"
+                  className="min-w-0 space-y-3 rounded-xl border border-hairline p-4"
                 >
-                  <div className="min-w-0 space-y-1 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono font-semibold text-ink [overflow-wrap:anywhere]">{r.order.orderNumber}</span>
-                      <Badge
-                        variant={
-                          r.status === "PROCESSED"
-                            ? "verified"
-                            : r.status === "UNCERTAIN"
-                              ? "danger"
-                              : "stars"
-                        }
-                      >
-                        {r.status}
-                      </Badge>
-                      <span className="font-mono font-semibold tabular-nums">
-                        ⭐ {formatXtr(r.requestedXtr)}
-                      </span>
+                  <div className="flex min-w-0 flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                    <div className="min-w-0 space-y-1 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-semibold text-ink [overflow-wrap:anywhere]">{r.order.orderNumber}</span>
+                        <Badge
+                          variant={
+                            r.status === "PROCESSED"
+                              ? "verified"
+                              : r.status === "UNCERTAIN"
+                                ? "danger"
+                                : "stars"
+                          }
+                        >
+                          {r.status}
+                        </Badge>
+                        {r.externalConfirmedAt && r.status !== "PROCESSED" && (
+                          <Badge variant="verified">Confirmed externally · awaiting local accounting</Badge>
+                        )}
+                        <span className="font-mono font-semibold tabular-nums">
+                          ⭐ {formatXtr(r.requestedXtr)}
+                        </span>
+                      </div>
+                      <p className="text-ink-secondary [overflow-wrap:anywhere]">{r.reason}</p>
+                      {supplierBlocking && (
+                        <p className="text-stars [overflow-wrap:anywhere]">
+                          Order status is {r.order.status}. Reconcile supplier status in Orders before approving a refund.
+                        </p>
+                      )}
+                      {r.externalRefundError && (
+                        <p className="text-danger [overflow-wrap:anywhere]">{r.externalRefundError}</p>
+                      )}
                     </div>
-                    <p className="text-ink-secondary [overflow-wrap:anywhere]">{r.reason}</p>
-                    {supplierBlocking && (
-                      <p className="text-stars [overflow-wrap:anywhere]">
-                        Order status is {r.order.status}. Reconcile supplier status in Orders before approving a refund.
-                      </p>
-                    )}
-                    {r.externalRefundError && (
-                      <p className="text-danger [overflow-wrap:anywhere]">{r.externalRefundError}</p>
+                    {canRefund && r.status === "PENDING" && (
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" disabled={busy || supplierBlocking} onClick={() => void run(() => handleRefund(r.id, true), `Approve refund of ${formatXtr(r.requestedXtr)} for ${r.order.orderNumber}?`)}>
+                          Approve &amp; Refund
+                        </Button>
+                        <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => handleRefund(r.id, false), `Reject refund request for ${r.order.orderNumber}?`)}>
+                          Reject
+                        </Button>
+                      </div>
                     )}
                   </div>
-                  {canRefund && r.status === "PENDING" && (
-                    <div className="flex flex-wrap gap-2">
-                      <Button size="sm" disabled={busy || supplierBlocking} onClick={() => void run(() => handleRefund(r.id, true), `Approve refund of ${formatXtr(r.requestedXtr)} for ${r.order.orderNumber}?`)}>
-                        Approve &amp; Refund
-                      </Button>
-                      <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => handleRefund(r.id, false), `Reject refund request for ${r.order.orderNumber}?`)}>
-                        Reject
-                      </Button>
-                    </div>
+                  {canRefund && ["PROCESSING", "UNCERTAIN", "APPROVED"].includes(r.status) && (
+                    <LedgerReconciliation
+                      key={r.id}
+                      endpoint={`/api/admin/refunds/${encodeURIComponent(r.id)}/reconcile`}
+                      mode="refund"
+                      evidenceConfirmed={Boolean(r.externalConfirmedAt)}
+                      disabled={busy}
+                      onRefresh={() => void load()}
+                    />
                   )}
                 </div>
               );

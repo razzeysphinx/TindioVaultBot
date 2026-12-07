@@ -18,7 +18,14 @@ export async function GET(req: NextRequest) {
   const [orders, duplicateReviews] = await Promise.all([
     prisma.order.findMany({
       where: {
-        ...(reviewOnly ? { requiresManualReview: true } : {}),
+        ...(reviewOnly
+          ? {
+              OR: [
+                { requiresManualReview: true },
+                { status: "AWAITING_PAYMENT", preCheckoutApprovedAt: { not: null } }
+              ]
+            }
+          : {}),
         ...(statusParam && statusParam !== "ALL" ? { status: statusParam as OrderStatus } : {})
       },
       orderBy: { createdAt: "desc" },
@@ -27,6 +34,7 @@ export async function GET(req: NextRequest) {
         id: true, orderNumber: true, status: true, source: true, totalXtr: true,
         estimatedProfitUsd: true, realizedSupplierCostUsd: true, realizedProfitUsd: true,
         requiresManualReview: true, failureReason: true, supplierOrderId: true, createdAt: true,
+        preCheckoutApprovedAt: true, paidAt: true, expiresAt: true,
         user: { select: { telegramId: true, username: true, firstName: true } },
         items: { select: { id: true, productTitleSnapshot: true, deliveryModeSnapshot: true, quantity: true } },
         supplierAttempts: {
@@ -71,14 +79,15 @@ export async function PATCH(req: NextRequest) {
     const outcome = await prisma.$transaction(async (tx) => {
       const existing = await tx.order.findUnique({
         where: { id: body.orderId },
-        select: { id: true, orderNumber: true, status: true, requiresManualReview: true }
+        select: { id: true, orderNumber: true, status: true, requiresManualReview: true, preCheckoutApprovedAt: true }
       });
       if (!existing) {
         return { kind: "NOT_FOUND" as const };
       }
       if (
         body.clearManualReview &&
-        ["PAID_VERIFIED", "UNCERTAIN", "SUPPLIER_PROCESSING"].includes(existing.status)
+        (["PAID_VERIFIED", "UNCERTAIN", "SUPPLIER_PROCESSING"].includes(existing.status) ||
+          (existing.status === "AWAITING_PAYMENT" && existing.preCheckoutApprovedAt !== null))
       ) {
         return { kind: "BLOCKED" as const };
       }
@@ -87,7 +96,8 @@ export async function PATCH(req: NextRequest) {
         const cas = await tx.order.updateMany({
           where: {
             id: body.orderId,
-            status: { notIn: ["PAID_VERIFIED", "UNCERTAIN", "SUPPLIER_PROCESSING"] }
+            status: { notIn: ["PAID_VERIFIED", "UNCERTAIN", "SUPPLIER_PROCESSING"] },
+            NOT: { status: "AWAITING_PAYMENT", preCheckoutApprovedAt: { not: null } }
           },
           data: {
             requiresManualReview: false,
@@ -103,7 +113,6 @@ export async function PATCH(req: NextRequest) {
         await tx.order.update({
           where: { id: body.orderId },
           data: {
-            requiresManualReview: existing.requiresManualReview,
             reviewedByAdminId: auth.session.sub,
             reviewedAt: new Date(),
             reviewNote: body.reviewNote

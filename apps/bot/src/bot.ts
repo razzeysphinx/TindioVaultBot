@@ -702,7 +702,7 @@ export function createTelegramBot(options?: {
         kb.text("🗑 Abandon unpaid invoice", abandonCb).row();
       }
     }
-    if (order.delivery) {
+    if (order.status === "FULFILLED" && order.delivery) {
       kb.text("🔐 Reveal Delivery Credentials", `deliver:${order.id}`).row();
     }
     if (

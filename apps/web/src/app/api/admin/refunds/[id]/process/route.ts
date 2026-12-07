@@ -42,19 +42,23 @@ export async function POST(
       allowPartialMultiItemOverride: body.allowPartialMultiItemOverride,
       livePaymentsEnabled: canRefundLiveStars,
       telegramRefundFn: async (telegramUserId, telegramPaymentChargeId) => {
+        const uid = Number(telegramUserId);
+        if (!Number.isSafeInteger(uid) || uid <= 0) {
+          throw new Error("Invalid Telegram user id");
+        }
         const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/refundStarPayment`, {
           method: "POST",
           redirect: "error",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            user_id: Number(telegramUserId),
+            user_id: uid,
             telegram_payment_charge_id: telegramPaymentChargeId
           }),
           signal: AbortSignal.timeout(8000)
         });
-        const json = (await res.json()) as { ok: boolean; description?: string };
-        if (!res.ok || !json.ok) {
-          throw new Error(json.description ?? "Telegram refundStarPayment API call failed");
+        const json = (await res.json()) as { ok?: boolean; result?: boolean };
+        if (!res.ok || json.ok !== true || json.result !== true) {
+          throw new Error("Telegram did not confirm refund");
         }
       }
     });

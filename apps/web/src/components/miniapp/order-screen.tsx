@@ -43,7 +43,7 @@ export function OrderScreen({ orders, status, busy, onRefresh, onBrowse, onRevea
           <div className="flex flex-wrap justify-between gap-2"><span className="text-sm text-ink-secondary">Order total</span><strong className="tabular-nums">{formatXtr(o.totalXtr)}</strong></div>
           {o.refundRequests.map(r => <p key={r.id} className="rounded-lg border border-hairline p-3 text-sm">Refund: {refundLabel(r.status)} · {formatXtr(r.requestedXtr)}</p>)}
           <div className="flex flex-wrap gap-2">
-            {o.delivery && <Button disabled={busy} onClick={() => onReveal(o.id)}><KeyRound aria-hidden="true" className="h-4 w-4" /> Reveal Key / Delivery</Button>}
+            {o.status === "FULFILLED" && o.delivery && <Button disabled={busy} onClick={() => onReveal(o.id)}><KeyRound aria-hidden="true" className="h-4 w-4" /> Reveal Key / Delivery</Button>}
             {canRequestRefund(o) && <Button variant="outline" disabled={busy} onClick={() => onRefund(o)}>Request Refund</Button>}
             <Button variant="ghost" disabled={busy} onClick={() => onSupport(o)}>Get help with this order</Button>
           </div>
