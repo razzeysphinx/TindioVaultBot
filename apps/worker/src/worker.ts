@@ -17,7 +17,6 @@ import {
   FULFILLMENT_QUEUE_NAME,
   SUPPLIER_SYNC_QUEUE_NAME,
   closeQueueClients,
-  enableDistributedSupplierRateLimit,
   getAutomationQueue,
   getRedisConnection,
   getSupplierSyncQueue,
@@ -145,7 +144,6 @@ async function touchWorkerHeartbeat(): Promise<void> {
 export async function startWorkerProcess(): Promise<{ stop: () => Promise<void> }> {
   const env = getEnv();
   const prisma = getPrisma();
-  enableDistributedSupplierRateLimit();
   const adapter = createSupplierAdapter();
   const connection = getRedisConnection();
 

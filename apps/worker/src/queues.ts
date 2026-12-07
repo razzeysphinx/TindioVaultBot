@@ -1,16 +1,15 @@
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import {
+  closeSharedQuotaRedis,
   createSupplierAdapter,
   getAdminChatIds,
   getEnv,
   processOrderFulfillment,
   redactString,
-  setSupplierRateLimitAcquirer,
   type AdminAlertPayload
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { acquireDistributedRateLimit } from "./locks.js";
 
 export const FULFILLMENT_QUEUE_NAME = "tindiovault-fulfillment";
 export const AUTOMATION_QUEUE_NAME = "tindiovault-automation";
@@ -54,18 +53,6 @@ export function getRedisConnection(): Redis {
     });
   }
   return cachedRedis;
-}
-
-export function enableDistributedSupplierRateLimit(): void {
-  const env = getEnv();
-  const redis = getRedisConnection();
-  setSupplierRateLimitAcquirer(() =>
-    acquireDistributedRateLimit(
-      redis,
-      "ratelimit:tindiovault:supplier",
-      Math.min(env.SUPPLIER_RATE_LIMIT_RPS, 0.45)
-    )
-  );
 }
 
 export function getFulfillmentQueue(): Queue<FulfillmentJobData> {
@@ -171,5 +158,5 @@ export async function closeQueueClients(): Promise<void> {
   cachedAutomationQueue = null;
   cachedSupplierSyncQueue = null;
   cachedRedis = null;
-  setSupplierRateLimitAcquirer(undefined);
+  closeSharedQuotaRedis();
 }

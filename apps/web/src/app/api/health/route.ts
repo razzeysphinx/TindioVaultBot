@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { createSupplierAdapter, getEnv, isLivePaymentsEnabled } from "@tindiovault/core";
+import { createSupplierAdapter, getEnv, isLivePaymentsEnabled, pingSharedQuotaRedis } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
 import { NO_STORE_HEADERS, getAdminSessionFromRequest } from "@/lib/server-auth";
 
@@ -9,6 +9,9 @@ export async function GET(req: NextRequest) {
 
   try {
     await prisma.$queryRaw`SELECT 1`;
+    if (env.QUEUE_MODE === "bullmq") {
+      await pingSharedQuotaRedis(env.REDIS_URL);
+    }
     const adminSession = await getAdminSessionFromRequest(req);
 
     // Public liveness stays minimal — no upstream details, balances, or raw error info

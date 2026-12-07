@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@tindiovault/db": "workspace:*",
+    "ioredis": "^5.8.0",
     "zod": "^4.6.6"
   }
 }

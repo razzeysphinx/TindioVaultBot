@@ -9,6 +9,7 @@ export * from "./supplier/types.js";
 export * from "./supplier/resilience.js";
 export * from "./supplier/credentials.js";
 export * from "./supplier/stock-lara-adapter.js";
+export * from "./supplier/distributed-quota.js";
 export * from "./supplier/mock-adapter.js";
 export * from "./supplier/http-adapter.js";
 export * from "./supplier/factory.js";

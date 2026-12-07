@@ -25,6 +25,7 @@ const FORBIDDEN_PROD_SECRETS = new Set([
 const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    TINDIOVAULT_MOCK_STAGING: booleanString,
     APP_BRAND_NAME: z.string().min(2).default("TindioVault"),
     APP_SUPPORT_HANDLE: z.string().min(2).default("@TindioVaultSupport"),
     NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
@@ -94,6 +95,33 @@ const envSchema = z
     DEFAULT_LOW_SUPPLIER_BALANCE_USD: z.coerce.number().nonnegative().default(50.0)
   })
   .superRefine((env, ctx) => {
+    if (
+      env.TINDIOVAULT_MOCK_STAGING &&
+      (env.NODE_ENV !== "production" ||
+        env.QUEUE_MODE !== "bullmq" ||
+        env.SUPPLIER_ADAPTER_MODE !== "mock" ||
+        env.ENABLE_LIVE_PAYMENTS ||
+        env.ENABLE_LIVE_SUPPLIER_PURCHASES ||
+        env.ENABLE_TELEGRAM_LEDGER_READS ||
+        env.SUPPLIER_API_DOCS_VERIFIED ||
+        env.SUPPLIER_LIVE_CONTRACT_CONFIRMED ||
+        env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED ||
+        env.ALLOW_DEV_INITDATA_BYPASS ||
+        Boolean(
+          env.SUPPLIER_CONNECTION_CODE.trim() ||
+            env.SUPPLIER_API_KEY.trim() ||
+            env.SUPPLIER_API_BASE_URL.trim() ||
+            env.SUPPLIER_API_SECRET.trim()
+        ))
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["TINDIOVAULT_MOCK_STAGING"],
+        message:
+          "Mock staging requires production runtime, durable queues, no supplier credentials and all live gates off"
+      });
+    }
+
     if (env.SUPPLIER_CONNECTION_CODE.trim() || env.SUPPLIER_ADAPTER_MODE === "http") {
       try {
         resolveStockLaraCredentials({
@@ -263,6 +291,12 @@ export type AppEnv = z.infer<typeof envSchema>;
 let cachedEnv: AppEnv | null = null;
 
 export function parseEnv(rawEnv: Record<string, string | undefined> = process.env): AppEnv {
+  if (
+    rawEnv.TINDIOVAULT_MOCK_STAGING === "true" &&
+    (!rawEnv.DATABASE_URL?.trim() || !rawEnv.REDIS_URL?.trim())
+  ) {
+    throw new Error("Mock staging requires explicit database and Redis URLs");
+  }
   const result = envSchema.safeParse(rawEnv);
   if (!result.success) {
     // Emit only variable names and sanitized validation messages — never expose raw env values.
