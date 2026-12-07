@@ -8,7 +8,13 @@ import {
   syncCatalogFromSupplier
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { NO_STORE_HEADERS, jsonError, readBoundedJson, requireAdminSession } from "@/lib/server-auth";
+import {
+  NO_STORE_HEADERS,
+  enforceRateLimit,
+  jsonError,
+  readBoundedJson,
+  requireAdminSession
+} from "@/lib/server-auth";
 
 export async function GET(req: NextRequest) {
   const auth = await requireAdminSession(req, "supplier:read");
@@ -27,7 +33,28 @@ export async function GET(req: NextRequest) {
     manualPendingCount,
     uncertainCount
   ] = await Promise.all([
-    adapter.getBalance().catch(() => null),
+    adapter.mode === "mock"
+      ? adapter.getBalance().catch(() => null)
+      : prisma.supplierSyncLog
+          .findFirst({
+            where: {
+              adapterMode: "http",
+              status: "SUCCEEDED",
+              supplierBalanceUsd: { not: null },
+              finishedAt: { not: null }
+            },
+            orderBy: { finishedAt: "desc" },
+            select: { supplierBalanceUsd: true, finishedAt: true }
+          })
+          .then((row) =>
+            row?.finishedAt && row.supplierBalanceUsd !== null
+              ? {
+                  availableBalanceUsd: Number(row.supplierBalanceUsd),
+                  currency: "USD",
+                  updatedAt: row.finishedAt
+                }
+              : null
+          ),
     prisma.supplierSyncLog.findMany({ orderBy: { startedAt: "desc" }, take: 15,
       select: { id: true, adapterMode: true, status: true, productsSynced: true,
         productsCreated: true, productsUpdated: true, startedAt: true, finishedAt: true }
@@ -90,6 +117,8 @@ const actionSchema = z.object({
 export async function POST(req: NextRequest) {
   const auth = await requireAdminSession(req, "supplier:sync");
   if (auth.error) return auth.error;
+  const limited = await enforceRateLimit(`admin_supplier:${auth.session.sub}`, 20, 60_000);
+  if (limited) return limited;
 
   try {
     const rawBody = await readBoundedJson(req, 16 * 1024, { allowEmpty: true });

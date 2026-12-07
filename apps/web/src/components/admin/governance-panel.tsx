@@ -30,7 +30,7 @@ export function GovernancePanel({
       livePurchasesEnabled: boolean;
       circuitState: string;
     };
-    balance: { availableBalanceUsd: number } | null;
+    balance: { availableBalanceUsd: number; updatedAt?: string } | null;
     syncCursor?: { cursor: string; lastPolledAt: string | null } | null;
     workerHeartbeat?: { lastSeenAt: string | null; healthy: boolean };
     counts?: { manualPendingCount: number; uncertainCount: number };
@@ -296,7 +296,7 @@ export function GovernancePanel({
               />
               <Stat label="Currency" value={supplierData?.gates?.currency ?? "UNCONFIRMED"} />
               <Stat
-                label="Supplier Balance"
+                label={supplierData?.health.mode === "http" ? "Last synced supplier balance" : "Supplier Balance"}
                 value={
                   supplierData?.balance
                     ? formatUsd(supplierData.balance.availableBalanceUsd)
@@ -326,6 +326,9 @@ export function GovernancePanel({
               {supplierData?.workerHeartbeat?.lastSeenAt
                 ? `Last worker heartbeat: ${new Date(supplierData.workerHeartbeat.lastSeenAt).toLocaleString()}.`
                 : "Worker heartbeat timestamp unavailable."}{" "}
+              {supplierData?.health.mode === "http" && supplierData.balance?.updatedAt
+                ? `Last synced supplier balance snapshot: ${new Date(supplierData.balance.updatedAt).toLocaleString()} (refresh via Sync Catalog Now; not a direct wallet poll). `
+                : ""}
               In live HTTP BullMQ mode, sync requests are queued for serialized worker execution rather than completing inline.
             </p>
           </CardContent>
