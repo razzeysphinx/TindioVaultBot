@@ -4,8 +4,8 @@ import { resolveStockLaraCredentials } from "../supplier/credentials.js";
 
 const booleanString = z
   .enum(["true", "false"])
-  .default("false")
-  .transform((v) => v === "true");
+  .transform((v) => v === "true")
+  .default(false);
 
 const FORBIDDEN_PROD_BOT_TOKENS = new Set([
   "0000000000:REPLACE_WITH_DEV_BOT_TOKEN"
@@ -33,12 +33,12 @@ const envSchema = z
     ENABLE_LIVE_PAYMENTS: booleanString,
     ENABLE_LIVE_SUPPLIER_PURCHASES: booleanString,
     SUPPLIER_ADAPTER_MODE: z
-      .enum(["mock", "http"], { errorMap: () => ({ message: "Expected 'mock' or 'http'" }) })
+      .enum(["mock", "http"], { error: "Expected 'mock' or 'http'" })
       .default("mock"),
     SUPPLIER_API_DOCS_VERIFIED: booleanString,
     SUPPLIER_CONNECTION_CODE: z.string().default(""),
     SUPPLIER_CURRENCY: z
-      .enum(["", "USD"], { errorMap: () => ({ message: "Expected '' or 'USD'" }) })
+      .enum(["", "USD"], { error: "Expected '' or 'USD'" })
       .default(""),
     SUPPLIER_BALANCE_JSON_PATH: z.string().default(""),
     SUPPLIER_LIVE_CONTRACT_CONFIRMED: booleanString,
@@ -102,7 +102,7 @@ const envSchema = z
         });
       } catch {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["SUPPLIER_CONNECTION_CODE"],
           message: "Invalid or conflicting Stock Lara credential configuration"
         });
@@ -111,7 +111,7 @@ const envSchema = z
 
     if (env.NODE_ENV === "production" && env.ALLOW_DEV_INITDATA_BYPASS) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["ALLOW_DEV_INITDATA_BYPASS"],
         message: "ALLOW_DEV_INITDATA_BYPASS cannot be enabled in production"
       });
@@ -124,7 +124,7 @@ const envSchema = z
         env.QUEUE_MODE !== "bullmq")
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["ENABLE_LIVE_PAYMENTS"],
         message: "Live payments require verified live supplier mode and durable queue"
       });
@@ -133,7 +133,7 @@ const envSchema = z
     if (env.ENABLE_LIVE_SUPPLIER_PURCHASES) {
       if (!env.SUPPLIER_API_DOCS_VERIFIED) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["SUPPLIER_API_DOCS_VERIFIED"],
           message:
             "ENABLE_LIVE_SUPPLIER_PURCHASES requires SUPPLIER_API_DOCS_VERIFIED=true"
@@ -141,7 +141,7 @@ const envSchema = z
       }
       if (env.SUPPLIER_ADAPTER_MODE !== "http") {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["SUPPLIER_ADAPTER_MODE"],
           message: "ENABLE_LIVE_SUPPLIER_PURCHASES requires SUPPLIER_ADAPTER_MODE=http"
         });
@@ -151,7 +151,7 @@ const envSchema = z
         (!env.SUPPLIER_API_BASE_URL || !env.SUPPLIER_API_KEY)
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["SUPPLIER_CONNECTION_CODE"],
           message:
             "Configure supplier credentials using a connection code or URL/key pair"
@@ -164,7 +164,7 @@ const envSchema = z
         !env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["SUPPLIER_LIVE_CONTRACT_CONFIRMED"],
           message:
             "Live supplier mode requires a verified contract, currency, balance path and complete catalog"
@@ -177,7 +177,7 @@ const envSchema = z
     if (!isNextBuildPhase && env.NODE_ENV === "production") {
       if (FORBIDDEN_PROD_SECRETS.has(env.DELIVERY_ENCRYPTION_KEY)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["DELIVERY_ENCRYPTION_KEY"],
           message: "Default dev DELIVERY_ENCRYPTION_KEY is forbidden in production"
         });
@@ -188,7 +188,7 @@ const envSchema = z
         env.ADMIN_SESSION_SECRET.startsWith("dev-only-")
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["ADMIN_SESSION_SECRET"],
           message: "Default dev ADMIN_SESSION_SECRET is forbidden in production"
         });
@@ -199,7 +199,7 @@ const envSchema = z
         env.TELEGRAM_WEBHOOK_SECRET.startsWith("dev-")
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["TELEGRAM_WEBHOOK_SECRET"],
           message: "Default TELEGRAM_WEBHOOK_SECRET is forbidden in production"
         });
@@ -210,7 +210,7 @@ const envSchema = z
         env.SUPPLIER_WEBHOOK_SECRET.startsWith("dev-")
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["SUPPLIER_WEBHOOK_SECRET"],
           message: "Default SUPPLIER_WEBHOOK_SECRET is forbidden in production"
         });
@@ -218,7 +218,7 @@ const envSchema = z
 
       if (FORBIDDEN_PROD_SECRETS.has(env.ADMIN_SEED_PASSWORD)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["ADMIN_SEED_PASSWORD"],
           message: "Default ADMIN_SEED_PASSWORD is forbidden in production"
         });
@@ -230,7 +230,7 @@ const envSchema = z
         !/^\d{6,14}:[A-Za-z0-9_-]{25,}$/.test(env.BOT_TOKEN)
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["BOT_TOKEN"],
           message: "BOT_TOKEN must be a valid non-placeholder Telegram bot token in production"
         });
@@ -241,7 +241,7 @@ const envSchema = z
         !env.NEXT_PUBLIC_MINIAPP_URL.startsWith("https://")
       ) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["NEXT_PUBLIC_APP_URL"],
           message: "NEXT_PUBLIC_APP_URL and NEXT_PUBLIC_MINIAPP_URL must use HTTPS in production"
         });
@@ -249,7 +249,7 @@ const envSchema = z
 
       if (!/^rediss?:\/\/.+/.test(env.REDIS_URL)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["REDIS_URL"],
           message: "REDIS_URL must be a valid redis:// or rediss:// URI in production"
         });

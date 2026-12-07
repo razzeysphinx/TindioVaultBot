@@ -23,7 +23,7 @@ const liveWebhookSchema = z.object({
   timestamp: z.number().optional(),
   product_id: z.string().optional(),
   order_id: z.string().optional(),
-  data: z.record(z.unknown()).optional()
+  data: z.record(z.string(), z.unknown()).optional()
 });
 
 export async function POST(req: NextRequest) {
