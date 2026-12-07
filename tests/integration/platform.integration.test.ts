@@ -15,6 +15,7 @@ import {
   listPublicProducts,
   processOrderFulfillment,
   processRefundRequest,
+  reconcileRefund,
   reconcileOrderWithSupplier,
   requestOrderRefund,
   resetEnvCache,
@@ -898,6 +899,9 @@ describe("TindioVault PostgreSQL integration flows", () => {
       where: { id: multiRefundReq.id }
     });
     expect(uncertainRefund.status).toBe("UNCERTAIN");
+    expect(uncertainRefund.externalConfirmedAt).toBeNull();
+    expect(uncertainRefund.externalEvidenceSource).toBeNull();
+    expect(uncertainRefund.attemptCount).toBe(1);
 
     // Re-running an UNCERTAIN refund is blocked
     await expect(
@@ -909,5 +913,48 @@ describe("TindioVault PostgreSQL integration flows", () => {
         allowPartialMultiItemOverride: true
       })
     ).rejects.toThrow(/cannot be re-run automatically/);
+
+    // Missing or mismatched ledger evidence leaves UNCERTAIN unchanged and payment verified
+    const missingLedger = await reconcileRefund(
+      prisma,
+      { adminId: "ops-1", adminRole: "OPS_MANAGER", refundRequestId: multiRefundReq.id, offset: 0 },
+      async () => ({ transactions: [], nextOffset: null })
+    );
+    expect(missingLedger).toEqual({ outcome: "NOT_CONFIRMED", nextOffset: null });
+
+    const mismatchedLedger = await reconcileRefund(
+      prisma,
+      { adminId: "ops-1", adminRole: "OPS_MANAGER", refundRequestId: multiRefundReq.id, offset: 0 },
+      async () => ({
+        transactions: [
+          {
+            id: "tg_multi_live_63001",
+            amount: multiOrder.totalXtr,
+            date: Math.floor(Date.now() / 1000),
+            receiver: { type: "user", transaction_type: "invoice_payment", user: { id: 999999 } }
+          },
+          {
+            id: "tg_multi_live_63001",
+            amount: multiOrder.totalXtr + 5,
+            date: Math.floor(Date.now() / 1000),
+            receiver: { type: "user", transaction_type: "invoice_payment", user: { id: 63001 } }
+          }
+        ],
+        nextOffset: null
+      })
+    );
+    expect(mismatchedLedger).toEqual({ outcome: "NOT_CONFIRMED", nextOffset: null });
+
+    const stillUnchangedRefund = await prisma.refundRequest.findUniqueOrThrow({
+      where: { id: multiRefundReq.id }
+    });
+    expect(stillUnchangedRefund.status).toBe("UNCERTAIN");
+    expect(stillUnchangedRefund.externalConfirmedAt).toBeNull();
+    const stillVerifiedPayment = await prisma.paymentTransaction.findUniqueOrThrow({
+      where: { telegramPaymentChargeId: "tg_multi_live_63001" }
+    });
+    expect(stillVerifiedPayment.status).toBe("VERIFIED");
+    const stillRefReqOrder = await prisma.order.findUniqueOrThrow({ where: { id: multiOrder.id } });
+    expect(stillRefReqOrder.status).toBe("REFUND_REQUESTED");
   });
 });

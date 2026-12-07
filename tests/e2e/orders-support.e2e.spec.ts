@@ -183,14 +183,22 @@ test("supports clipboard copy, visibility dismissal, fallback statuses, manual d
       totalXtr: 310, failureReason: null, createdAt: "2026-12-06T00:05:00Z",
       paidAt: null, fulfilledAt: null,
       items: [{ id: "u-1", productTitleSnapshot: "Future Status Voucher", skuSnapshot: "UNK-1", deliveryModeSnapshot: "UNKNOWN", quantity: 1, unitPriceXtr: 310, lineTotalXtr: 310 }],
-      delivery: { id: "d-unk", deliverySummary: "Mock delivery copy", deliveredAt: "2026-12-06T00:06:00Z" },
+      delivery: { id: "d-unk", deliverySummary: "Non-fulfilled should hide reveal", deliveredAt: "2026-12-06T00:06:00Z" },
+      refundRequests: []
+    },
+    {
+      id: "ord-fulfilled-copy", orderNumber: "TV-PHASE06-COPY", status: "FULFILLED", source: "MINIAPP",
+      totalXtr: 320, failureReason: null, createdAt: "2026-12-06T00:07:00Z",
+      paidAt: "2026-12-06T00:07:30Z", fulfilledAt: "2026-12-06T00:08:00Z",
+      items: [{ id: "c-1", productTitleSnapshot: "Copyable Delivered Voucher", skuSnapshot: "CPY-1", deliveryModeSnapshot: "INSTANT", quantity: 1, unitPriceXtr: 320, lineTotalXtr: 320 }],
+      delivery: { id: "d-copy", deliverySummary: "Mock delivery copy", deliveredAt: "2026-12-06T00:08:00Z" },
       refundRequests: []
     }
   ];
 
   await page.route("**/api/miniapp/orders", route => route.fulfill({ json: { ok: true, orders: fixtureOrders } }));
-  await page.route("**/api/miniapp/orders/ord-unknown/delivery", route =>
-    route.fulfill({ json: { ok: true, delivery: { orderNumber: "TV-PHASE06-UNKNOWN", deliverySummary: "Mock delivery copy", payload: { items: [{ title: "Future Status Voucher", sku: "UNK-1", delivery: { code: "MOCK-PHASE06-COPY" } }] } } } })
+  await page.route("**/api/miniapp/orders/ord-fulfilled-copy/delivery", route =>
+    route.fulfill({ json: { ok: true, delivery: { orderNumber: "TV-PHASE06-COPY", deliverySummary: "Mock delivery copy", payload: { items: [{ title: "Copyable Delivered Voucher", sku: "CPY-1", delivery: { code: "MOCK-PHASE06-COPY" } }] } } } })
   );
 
   try {
@@ -217,8 +225,12 @@ test("supports clipboard copy, visibility dismissal, fallback statuses, manual d
     await expect(unknownCard).toHaveCount(0);
     await page.getByRole("button", { name: "All" }).click();
 
-    // Successful clipboard copy + hidden-document dismissal
-    await unknownCard.getByRole("button", { name: "Reveal Key / Delivery" }).click();
+    // Non-FULFILLED order hides reveal even when delivery metadata exists
+    await expect(unknownCard.getByRole("button", { name: "Reveal Key / Delivery" })).toHaveCount(0);
+
+    // Successful clipboard copy + hidden-document dismissal on FULFILLED order
+    const fulfilledCard = page.getByRole("article", { name: "Order TV-PHASE06-COPY" });
+    await fulfilledCard.getByRole("button", { name: "Reveal Key / Delivery" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByText(/MOCK-PHASE06-COPY/)).toBeVisible();
     await dialog.getByRole("button", { name: "Copy", exact: true }).click();

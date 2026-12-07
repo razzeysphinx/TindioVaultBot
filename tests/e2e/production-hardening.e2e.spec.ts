@@ -89,7 +89,7 @@ test("operational APIs expose only intended fields for nonempty records and neve
   const orders = (await response.json()).orders;
   const row = orders.find((r: { id: string }) => r.id === order.id);
   expect(row).toBeDefined();
-  keys(row, ["id","orderNumber","status","source","totalXtr","estimatedProfitUsd","realizedSupplierCostUsd","realizedProfitUsd","requiresManualReview","failureReason","supplierOrderId","createdAt","user","items","supplierAttempts"]);
+  keys(row, ["id","orderNumber","status","source","totalXtr","estimatedProfitUsd","realizedSupplierCostUsd","realizedProfitUsd","requiresManualReview","failureReason","supplierOrderId","preCheckoutApprovedAt","paidAt","expiresAt","createdAt","user","items","supplierAttempts"]);
   expect(row.items.length).toBeGreaterThan(0);
   expect(row.supplierAttempts.length).toBeGreaterThan(0);
   for (const line of row.items) keys(line, ["id","productTitleSnapshot","deliveryModeSnapshot","quantity"]);
@@ -122,7 +122,7 @@ test("operational APIs expose only intended fields for nonempty records and neve
   expect(refunds.headers()["cache-control"]).toContain("no-store");
   const refund = (await refunds.json()).refunds.find((r: { order: { orderNumber: string } }) => r.order.orderNumber === order.orderNumber);
   expect(refund).toBeDefined();
-  keys(refund, ["id","status","requestedXtr","reason","externalRefundError","createdAt","user","order"]);
+  keys(refund, ["id","status","requestedXtr","reason","externalRefundError","refundClaimedAt","externalConfirmedAt","externalEvidenceSource","createdAt","user","order"]);
   // Reject only the fixture's own refund to avoid leaving a pending request that could affect later tests.
   const processed = await page.request.post(`/api/admin/refunds/${refund.id}/process`, { data: { approve: false, adminNote: "Isolated test cleanup" } });
   expect(processed.ok()).toBe(true);

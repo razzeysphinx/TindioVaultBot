@@ -5,12 +5,24 @@ import {
   StockLaraAdapter,
   abandonUnapprovedCheckout,
   createCheckoutOrder,
+  getDecryptedDeliveryForCustomer,
   getPendingCheckout,
+  incomingMatches,
+  outgoingRefundMatches,
   processOrderFulfillment,
+  processRefundRequest,
+  reconcileDuplicateRefund,
+  reconcileOrderWithSupplier,
+  reconcileRefund,
+  recoverCheckoutPayment,
+  requestOrderRefund,
   resetEnvCache,
+  roundMoney,
   upsertTelegramUser,
   validatePreCheckout,
-  verifyAndRecordSuccessfulPayment
+  verifyAndRecordSuccessfulPayment,
+  type LedgerReader,
+  type LedgerTransaction
 } from "@tindiovault/core";
 import { createPrismaClient, disconnectPrisma, seedDatabase } from "@tindiovault/db";
 import {
@@ -397,6 +409,7 @@ describe.skipIf(!(pgReady && redisReady))(
       });
       const orderIds = orders.map((o) => o.id);
       if (orderIds.length) {
+        await prisma.refundRequest.deleteMany({ where: { orderId: { in: orderIds } } });
         await prisma.duplicatePaymentReview.deleteMany({ where: { orderId: { in: orderIds } } });
         await prisma.deliveryNotification.deleteMany({ where: { orderId: { in: orderIds } } });
         await prisma.fulfillmentOutbox.deleteMany({ where: { orderId: { in: orderIds } } });
@@ -811,6 +824,504 @@ describe.skipIf(!(pgReady && redisReady))(
         }
         await second.$disconnect();
         await cleanupP02Users(["777092", "777093", "777094", "777095", "777096", "777097", "777098", "777099"]);
+      }
+    });
+
+    const p03Actor = { adminId: "p03-fixture-operator", adminRole: "OPS_MANAGER" as const };
+    async function p03RefundFixture(telegramId: string) {
+      const user = await upsertTelegramUser(prisma, { telegramId, username: `p03_${telegramId}` });
+      const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+      const order = await createCheckoutOrder(prisma, {
+        userId: user.id,
+        items: [{ productId: product.id, quantity: 1 }],
+        source: "MINIAPP"
+      });
+      const charge = `fixture-p03-${order.id}`;
+      await verifyAndRecordSuccessfulPayment(prisma, {
+        telegramId,
+        invoicePayload: order.invoicePayload,
+        totalAmountXtr: order.totalXtr,
+        currency: "XTR",
+        telegramPaymentChargeId: charge,
+        recoveredFromLedger: true
+      });
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).requiresManualReview).toBe(true);
+      const refund = await requestOrderRefund(prisma, {
+        orderId: order.id,
+        userId: user.id,
+        reason: "P03 simulated recovery"
+      });
+      const incoming: LedgerTransaction = {
+        id: charge,
+        amount: order.totalXtr,
+        date: Math.floor(Date.now() / 1000),
+        source: {
+          type: "user",
+          transaction_type: "invoice_payment",
+          user: { id: Number(telegramId) },
+          invoice_payload: order.invoicePayload
+        }
+      };
+      const outgoing: LedgerTransaction = {
+        id: charge,
+        amount: order.totalXtr,
+        date: incoming.date,
+        receiver: incoming.source
+      };
+      return { user, order, refund, charge, incoming, outgoing };
+    }
+
+    it("P03 serializes concurrent refund actions and finalizes exactly once", async () => {
+      await cleanupP02Users(["777101"]);
+      const second = createPrismaClient(dbUrl);
+      try {
+        const f = await p03RefundFixture("777101");
+        let calls = 0;
+        let unblock!: () => void;
+        const barrier = new Promise<void>((resolve) => {
+          unblock = resolve;
+        });
+        let entered!: () => void;
+        const started = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        const params = {
+          ...p03Actor,
+          refundRequestId: f.refund.id,
+          approve: true,
+          livePaymentsEnabled: true,
+          telegramRefundFn: async () => {
+            calls++;
+            entered();
+            await barrier;
+          }
+        };
+        const first = processRefundRequest(prisma, params);
+        try {
+          await Promise.race([
+            started,
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Refund barrier timeout")), 10_000))
+          ]);
+          const competing = await Promise.allSettled([
+            processRefundRequest(second, params),
+            processRefundRequest(second, { ...params, approve: false })
+          ]);
+          expect(competing.every((r) => r.status === "rejected")).toBe(true);
+          expect(calls).toBe(1);
+          expect((await prisma.refundRequest.findUniqueOrThrow({ where: { id: f.refund.id } })).status).toBe(
+            "PROCESSING"
+          );
+        } finally {
+          unblock();
+          await first;
+        }
+        const final = await prisma.refundRequest.findUniqueOrThrow({ where: { id: f.refund.id } });
+        expect(final.status).toBe("PROCESSED");
+        expect(final.externalEvidenceSource).toBe("TELEGRAM_ACK");
+        expect(final.attemptCount).toBe(1);
+        expect((await prisma.order.findUniqueOrThrow({ where: { id: f.order.id } })).status).toBe("REFUNDED");
+        expect(
+          (await prisma.paymentTransaction.findUniqueOrThrow({ where: { telegramPaymentChargeId: f.charge } })).status
+        ).toBe("REFUNDED");
+        await reconcileRefund(second, { ...p03Actor, refundRequestId: f.refund.id, offset: 0 }, async () => {
+          throw new Error("Already processed must not read ledger");
+        });
+        expect(calls).toBe(1);
+        expect(await prisma.auditLog.count({ where: { targetId: f.refund.id, action: "REFUND_PROCESSED" } })).toBe(1);
+      } finally {
+        await second.$disconnect();
+        await cleanupP02Users(["777101"]);
+      }
+    });
+
+    it("P03 recovers provider success when receipt persistence fails, with no second refund", async () => {
+      await cleanupP02Users(["777102"]);
+      const f = await p03RefundFixture("777102");
+      let calls = 0;
+      try {
+        await prisma.$executeRawUnsafe(
+          `CREATE OR REPLACE FUNCTION p03_fail_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW."externalConfirmedAt" IS NOT NULL AND OLD."externalConfirmedAt" IS NULL THEN RAISE EXCEPTION 'fixture receipt write failure'; END IF; RETURN NEW; END; $$`
+        );
+        await prisma.$executeRawUnsafe(
+          `CREATE TRIGGER p03_fail_receipt_trigger BEFORE UPDATE ON "RefundRequest" FOR EACH ROW EXECUTE FUNCTION p03_fail_receipt()`
+        );
+        const params = {
+          ...p03Actor,
+          refundRequestId: f.refund.id,
+          approve: true,
+          livePaymentsEnabled: true,
+          telegramRefundFn: async () => {
+            calls++;
+          }
+        };
+        try {
+          await expect(processRefundRequest(prisma, params)).rejects.toThrow();
+        } finally {
+          await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS p03_fail_receipt_trigger ON "RefundRequest"`);
+          await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS p03_fail_receipt()`);
+        }
+        const unresolved = await prisma.refundRequest.findUniqueOrThrow({ where: { id: f.refund.id } });
+        expect(unresolved.status).toBe("PROCESSING");
+        expect(unresolved.externalConfirmedAt).toBeNull();
+        expect(calls).toBe(1);
+        await expect(processRefundRequest(prisma, params)).rejects.toThrow(/cannot be re-run automatically/);
+        const empty: LedgerReader = async () => ({
+          transactions: [
+            f.incoming,
+            { ...f.outgoing, amount: f.outgoing.amount + 1 },
+            { ...f.outgoing, receiver: { ...f.outgoing.receiver!, user: { id: 777999 } } }
+          ],
+          nextOffset: 100
+        });
+        expect(await reconcileRefund(prisma, { ...p03Actor, refundRequestId: f.refund.id, offset: 0 }, empty)).toEqual({
+          outcome: "NOT_CONFIRMED",
+          nextOffset: 100
+        });
+        expect((await prisma.refundRequest.findUniqueOrThrow({ where: { id: f.refund.id } })).status).toBe(
+          "PROCESSING"
+        );
+        const reader: LedgerReader = async () => ({ transactions: [f.outgoing], nextOffset: null });
+        expect(
+          (await reconcileRefund(prisma, { ...p03Actor, refundRequestId: f.refund.id, offset: 100 }, reader)).outcome
+        ).toBe("CONFIRMED");
+        const done = await prisma.refundRequest.findUniqueOrThrow({ where: { id: f.refund.id } });
+        expect(done.status).toBe("PROCESSED");
+        expect(done.externalEvidenceSource).toBe("TELEGRAM_LEDGER");
+        expect(done.attemptCount).toBe(1);
+        expect(calls).toBe(1);
+      } finally {
+        await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS p03_fail_receipt_trigger ON "RefundRequest"`);
+        await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS p03_fail_receipt()`);
+        await cleanupP02Users(["777102"]);
+      }
+    });
+
+    it("P03 persists receipt before accounting, then recovers locally with network disabled", async () => {
+      await cleanupP02Users(["777103"]);
+      const f = await p03RefundFixture("777103");
+      let calls = 0;
+      try {
+        await prisma.$executeRawUnsafe(
+          `CREATE OR REPLACE FUNCTION p03_fail_accounting() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status = 'REFUNDED' AND OLD.status <> 'REFUNDED' THEN RAISE EXCEPTION 'fixture accounting failure'; END IF; RETURN NEW; END; $$`
+        );
+        await prisma.$executeRawUnsafe(
+          `CREATE TRIGGER p03_fail_accounting_trigger BEFORE UPDATE ON "Order" FOR EACH ROW EXECUTE FUNCTION p03_fail_accounting()`
+        );
+        const params = {
+          ...p03Actor,
+          refundRequestId: f.refund.id,
+          approve: true,
+          livePaymentsEnabled: true,
+          telegramRefundFn: async () => {
+            calls++;
+          }
+        };
+        try {
+          await expect(processRefundRequest(prisma, params)).rejects.toThrow();
+        } finally {
+          await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS p03_fail_accounting_trigger ON "Order"`);
+          await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS p03_fail_accounting()`);
+        }
+        const recorded = await prisma.refundRequest.findUniqueOrThrow({ where: { id: f.refund.id } });
+        expect(recorded.status).toBe("PROCESSING");
+        expect(recorded.externalConfirmedAt).not.toBeNull();
+        expect(recorded.externalEvidenceSource).toBe("TELEGRAM_ACK");
+        expect(
+          (await prisma.paymentTransaction.findUniqueOrThrow({ where: { telegramPaymentChargeId: f.charge } })).status
+        ).toBe("VERIFIED");
+        await reconcileRefund(prisma, { ...p03Actor, refundRequestId: f.refund.id, offset: 0 }, async () => {
+          throw new Error("Local-only finalize must not read ledger");
+        });
+        expect((await prisma.refundRequest.findUniqueOrThrow({ where: { id: f.refund.id } })).status).toBe("PROCESSED");
+        expect(calls).toBe(1);
+      } finally {
+        await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS p03_fail_accounting_trigger ON "Order"`);
+        await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS p03_fail_accounting()`);
+        await cleanupP02Users(["777103"]);
+      }
+    });
+
+    it("P03 matches positive ledger evidence, retains unknown holds, and resolves only genuine duplicate refunds", async () => {
+      await cleanupP02Users(["777104"]);
+      try {
+        const user = await upsertTelegramUser(prisma, { telegramId: "777104", username: "p03_recovery" });
+        const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+        const order = await createCheckoutOrder(prisma, {
+          userId: user.id,
+          items: [{ productId: product.id, quantity: 1 }],
+          source: "BOT"
+        });
+        expect(
+          (
+            await validatePreCheckout(prisma, {
+              telegramId: user.telegramId,
+              invoicePayload: order.invoicePayload,
+              totalAmountXtr: order.totalXtr,
+              currency: "XTR",
+              preCheckoutQueryId: `p03-query-${order.id}`
+            })
+          ).ok
+        ).toBe(true);
+        const args = { ...p03Actor, orderId: order.id, offset: 0 };
+        expect(
+          (await recoverCheckoutPayment(prisma, args, async () => ({ transactions: [], nextOffset: null }))).outcome
+        ).toBe("NOT_CONFIRMED");
+        expect((await getPendingCheckout(prisma, user.id))?.paymentPending).toBe(true);
+        const incoming: LedgerTransaction = {
+          id: `p03-primary-${order.id}`,
+          amount: order.totalXtr,
+          date: Math.floor(Date.now() / 1000),
+          source: {
+            type: "user",
+            transaction_type: "invoice_payment",
+            user: { id: 777104 },
+            invoice_payload: order.invoicePayload
+          }
+        };
+        const target = {
+          telegramId: "777104",
+          invoicePayload: order.invoicePayload,
+          amountXtr: order.totalXtr,
+          earliest: order.createdAt,
+          chargeId: incoming.id
+        };
+        expect(incomingMatches(incoming, target)).toBe(true);
+        expect(incomingMatches({ ...incoming, nanostar_amount: 1 }, target)).toBe(false);
+        expect(
+          incomingMatches({ ...incoming, source: { ...incoming.source!, invoice_payload: "wrong" } }, target)
+        ).toBe(false);
+        expect(outgoingRefundMatches(incoming, target)).toBe(false);
+        expect(
+          (await recoverCheckoutPayment(prisma, args, async () => ({ transactions: [incoming], nextOffset: null })))
+            .outcome
+        ).toBe("RECORDED_FOR_REVIEW");
+        const held = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+        expect(held.status).toBe("PAID_VERIFIED");
+        expect(held.requiresManualReview).toBe(true);
+        expect(await prisma.fulfillmentOutbox.count({ where: { orderId: order.id } })).toBe(0);
+        const dup = { ...incoming, id: `p03-duplicate-${order.id}` };
+        await verifyAndRecordSuccessfulPayment(prisma, {
+          telegramId: user.telegramId,
+          invoicePayload: order.invoicePayload,
+          totalAmountXtr: order.totalXtr,
+          currency: "XTR",
+          telegramPaymentChargeId: dup.id
+        });
+        const dp = { ...p03Actor, chargeId: dup.id, incomingOffset: 0, outgoingOffset: 100 };
+        const refund: LedgerTransaction = { id: dup.id, amount: dup.amount, date: dup.date, receiver: dup.source };
+        expect(
+          (
+            await reconcileDuplicateRefund(prisma, dp, async (offset) => ({
+              transactions: offset === 0 ? [dup] : [],
+              nextOffset: null
+            }))
+          ).outcome
+        ).toBe("NOT_CONFIRMED");
+        expect(
+          (
+            await reconcileDuplicateRefund(prisma, dp, async (offset) => ({
+              transactions: offset === 0 ? [dup] : [refund],
+              nextOffset: null
+            }))
+          ).outcome
+        ).toBe("CONFIRMED");
+        expect((await prisma.duplicatePaymentReview.findUniqueOrThrow({ where: { telegramChargeId: dup.id } })).resolvedAt).not.toBeNull();
+        expect(
+          (await prisma.paymentTransaction.findUniqueOrThrow({ where: { telegramPaymentChargeId: incoming.id } })).status
+        ).toBe("VERIFIED");
+        expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe("PAID_VERIFIED");
+      } finally {
+        await cleanupP02Users(["777104"]);
+      }
+    });
+
+    it("P03 enforces concurrency/races across refund creation, worker guards, stale supplier FAILED CAS, duplicate collisions, and post-refund delivery access", async () => {
+      await cleanupP02Users(["777105", "777106", "777107"]);
+      const second = createPrismaClient(dbUrl);
+      try {
+        const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+        const adapter = new MockStockLaraAdapter();
+
+        // 1. Concurrent refund requests + concurrent checkout recovery
+        const u5 = await upsertTelegramUser(prisma, { telegramId: "777105", username: "p03_race_create" });
+        const o5 = await createCheckoutOrder(prisma, {
+          userId: u5.id,
+          items: [{ productId: product.id, quantity: 1 }],
+          source: "MINIAPP"
+        });
+        const tx5: LedgerTransaction = {
+          id: `fixture-p03-race-${o5.id}`,
+          amount: o5.totalXtr,
+          date: Math.floor(Date.now() / 1000),
+          source: {
+            type: "user",
+            transaction_type: "invoice_payment",
+            user: { id: 777105 },
+            invoice_payload: o5.invoicePayload
+          }
+        };
+        const [recA, recB] = await Promise.all([
+          recoverCheckoutPayment(prisma, { ...p03Actor, orderId: o5.id, offset: 0 }, async () => ({
+            transactions: [tx5],
+            nextOffset: null
+          })),
+          recoverCheckoutPayment(second, { ...p03Actor, orderId: o5.id, offset: 0 }, async () => ({
+            transactions: [tx5],
+            nextOffset: null
+          }))
+        ]);
+        expect(recA.outcome === "RECORDED_FOR_REVIEW" || recB.outcome === "RECORDED_FOR_REVIEW").toBe(true);
+        expect(await prisma.paymentTransaction.count({ where: { orderId: o5.id } })).toBe(1);
+        expect(await prisma.fulfillmentOutbox.count({ where: { orderId: o5.id } })).toBe(0);
+
+        // Held order is never fulfilled or recovered by worker outbox/stranded recovery
+        expect((await processOrderFulfillment(prisma, adapter, o5.id)).status).toBe("SKIPPED");
+        expect(adapter.getRecordedOrderCount()).toBe(0);
+
+        // Concurrent requestOrderRefund calls produce exactly 1 RefundRequest
+        const refRace = await Promise.allSettled([
+          requestOrderRefund(prisma, { orderId: o5.id, userId: u5.id, reason: "Concurrent refund 1" }),
+          requestOrderRefund(second, { orderId: o5.id, userId: u5.id, reason: "Concurrent refund 2" })
+        ]);
+        expect(refRace.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+        expect(await prisma.refundRequest.count({ where: { orderId: o5.id } })).toBe(1);
+        const createdRef = (refRace.find((r) => r.status === "fulfilled") as PromiseFulfilledResult<
+          Awaited<ReturnType<typeof requestOrderRefund>>
+        >).value;
+        expect(createdRef.preRefundOrderStatus).toBe("PAID_VERIFIED");
+
+        // Rejecting restores PAID_VERIFIED with requiresManualReview=true
+        const rejectedRef = await processRefundRequest(prisma, {
+          ...p03Actor,
+          refundRequestId: createdRef.id,
+          approve: false,
+          adminNote: "Rejected recovery refund"
+        });
+        expect(rejectedRef.status).toBe("REJECTED");
+        const restoredO5 = await prisma.order.findUniqueOrThrow({ where: { id: o5.id } });
+        expect(restoredO5.status).toBe("PAID_VERIFIED");
+        expect(restoredO5.requiresManualReview).toBe(true);
+
+        // 2. Fulfilled order -> stale FAILED supplier reconcile cannot overwrite; delivery locked once REFUND_REQUESTED/REFUNDED; exact profit math
+        const u6 = await upsertTelegramUser(prisma, { telegramId: "777106", username: "p03_delivery_lock" });
+        const o6 = await createCheckoutOrder(prisma, {
+          userId: u6.id,
+          items: [{ productId: product.id, quantity: 1 }],
+          source: "MINIAPP"
+        });
+        await verifyAndRecordSuccessfulPayment(prisma, {
+          telegramId: u6.telegramId,
+          invoicePayload: o6.invoicePayload,
+          totalAmountXtr: o6.totalXtr,
+          currency: "XTR",
+          telegramPaymentChargeId: `DEV-SIM-P03-${o6.orderNumber}`,
+          dispatchFulfillment: async (ordId) => {
+            await processOrderFulfillment(prisma, adapter, ordId);
+          }
+        });
+        expect((await getDecryptedDeliveryForCustomer(prisma, { orderId: o6.id, userId: u6.id }))).not.toBeNull();
+
+        adapter.setFaultMode("reconcile_failed");
+        const staleReconcile = await reconcileOrderWithSupplier(prisma, adapter, o6.id);
+        expect(staleReconcile.reconciled).toBe(false);
+        expect((await prisma.order.findUniqueOrThrow({ where: { id: o6.id } })).status).toBe("FULFILLED");
+        adapter.setFaultMode("normal");
+
+        const ref6 = await requestOrderRefund(prisma, {
+          orderId: o6.id,
+          userId: u6.id,
+          reason: "Post-fulfillment refund"
+        });
+        expect((await prisma.order.findUniqueOrThrow({ where: { id: o6.id } })).status).toBe("REFUND_REQUESTED");
+        expect(await getDecryptedDeliveryForCustomer(prisma, { orderId: o6.id, userId: u6.id })).toBeNull();
+
+        await processRefundRequest(prisma, {
+          ...p03Actor,
+          refundRequestId: ref6.id,
+          approve: true
+        });
+        expect(await getDecryptedDeliveryForCustomer(prisma, { orderId: o6.id, userId: u6.id })).toBeNull();
+        expect(await prisma.orderDelivery.count({ where: { orderId: o6.id } })).toBe(1);
+        const o6Done = await prisma.order.findUniqueOrThrow({ where: { id: o6.id } });
+        const expectedRefundUsd = roundMoney(o6Done.totalXtr * Number(o6Done.xtrUsdPayoutRate), 4);
+        const expectedProfitUsd = roundMoney(
+          Number(o6Done.realizedRevenueUsd) - expectedRefundUsd - Number(o6Done.realizedSupplierCostUsd ?? 0),
+          4
+        );
+        expect(Number(o6Done.realizedRefundUsd)).toBe(expectedRefundUsd);
+        expect(Number(o6Done.realizedProfitUsd)).toBe(expectedProfitUsd);
+        expect(await prisma.auditLog.count({ where: { targetId: ref6.id, action: "REFUND_PROCESSED" } })).toBe(1);
+
+        // 3. Stranded/outbox guard + pre-existing PENDING with attemptCount > 0 + duplicate charge collision
+        const u7 = await upsertTelegramUser(prisma, { telegramId: "777107", username: "p03_guards" });
+        const o7 = await createCheckoutOrder(prisma, {
+          userId: u7.id,
+          items: [{ productId: product.id, quantity: 1 }],
+          source: "BOT"
+        });
+        const primaryCharge7 = `fixture-p03-primary-${o7.id}`;
+        await verifyAndRecordSuccessfulPayment(prisma, {
+          telegramId: u7.telegramId,
+          invoicePayload: o7.invoicePayload,
+          totalAmountXtr: o7.totalXtr,
+          currency: "XTR",
+          telegramPaymentChargeId: primaryCharge7,
+          recoveredFromLedger: true
+        });
+        await prisma.fulfillmentOutbox.upsert({
+          where: { orderId: o7.id },
+          update: { dispatchedAt: null },
+          create: { orderId: o7.id }
+        });
+        await drainFulfillmentOutbox();
+        const o7Ref = await requestOrderRefund(prisma, {
+          orderId: o7.id,
+          userId: u7.id,
+          reason: "Worker + attemptCount guard"
+        });
+        expect((await processOrderFulfillment(prisma, adapter, o7.id)).status).toBe("SKIPPED");
+        await prisma.order.update({ where: { id: o7.id }, data: { status: "FULFILLMENT_QUEUED", paidAt: new Date(Date.now() - 180_000) } });
+        await recoverStrandedPaidOrders();
+        expect((await processOrderFulfillment(prisma, adapter, o7.id)).status).toBe("SKIPPED");
+        await prisma.order.update({ where: { id: o7.id }, data: { status: "REFUND_REQUESTED" } });
+
+        // Pre-existing PENDING row with attemptCount > 0 refuses new external claim
+        await prisma.refundRequest.update({ where: { id: o7Ref.id }, data: { attemptCount: 1 } });
+        let externalCalls7 = 0;
+        await expect(
+          processRefundRequest(prisma, {
+            ...p03Actor,
+            refundRequestId: o7Ref.id,
+            approve: true,
+            livePaymentsEnabled: true,
+            telegramRefundFn: async () => {
+              externalCalls7++;
+            }
+          })
+        ).rejects.toThrow(/cannot be re-run automatically/);
+        expect(externalCalls7).toBe(0);
+
+        // Historical DuplicatePaymentReview colliding with primary PaymentTransaction fails without reading ledger
+        await prisma.duplicatePaymentReview.create({
+          data: {
+            telegramChargeId: primaryCharge7,
+            orderId: o7.id,
+            telegramId: u7.telegramId,
+            amountXtr: o7.totalXtr
+          }
+        });
+        await expect(
+          reconcileDuplicateRefund(
+            prisma,
+            { ...p03Actor, chargeId: primaryCharge7, incomingOffset: 0, outgoingOffset: 0 },
+            async () => {
+              throw new Error("Collision must reject without ledger call");
+            }
+          )
+        ).rejects.toThrow(/Charge collision or mismatched duplicate review/);
+      } finally {
+        await second.$disconnect();
+        await cleanupP02Users(["777105", "777106", "777107"]);
       }
     });
   }
