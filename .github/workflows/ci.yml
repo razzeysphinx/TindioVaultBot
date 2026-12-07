@@ -2,9 +2,9 @@ name: TindioVault CI
 
 on:
   push:
-    branches: [master, main, develop, 'uiux/**']
+    branches: [master, main, develop, 'uiux/**', 'production/**']
   pull_request:
-    branches: [master, main, develop, 'uiux/**']
+    branches: [master, main, develop, 'uiux/**', 'production/**']
 
 permissions:
   contents: read
@@ -96,3 +96,19 @@ jobs:
         run: pnpm --filter @tindiovault/db db:deploy
       - name: Required real PostgreSQL and Redis worker tests
         run: pnpm exec vitest run tests/integration/bullmq-redis.integration.test.ts
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - name: Required high and critical dependency audit
+        run: pnpm audit --audit-level high
