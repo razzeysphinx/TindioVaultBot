@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { acceptFixtureTermsHttp } from "../helpers/accept-terms";
 
 async function login(page: Page, email = "admin@tindiovault.local", password = "ChangeMe!DevOnly123") {
   await page.goto("/admin/login");
@@ -149,7 +150,7 @@ test("overview interactions are read-only, period switches isolate data, alerts 
   expect(devRes.ok()).toBe(true);
   const { initData } = (await devRes.json()) as { initData: string };
   const headers = { "X-Telegram-Init-Data": initData };
-  expect((await request.post("/api/miniapp/terms/accept", { headers })).ok()).toBe(true);
+  expect((await acceptFixtureTermsHttp(request, headers)).ok()).toBe(true);
   const prodRes = await request.get("/api/miniapp/products?inStock=true", { headers });
   const { items } = (await prodRes.json()) as { items: Array<{ id: string; sellingPriceXtr: number; stockUnlimited: boolean }> };
   const target = items.find((i) => i.stockUnlimited) ?? items[0]!;

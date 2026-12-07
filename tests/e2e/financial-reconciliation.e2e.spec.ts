@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { acceptFixtureTermsHttp } from "../helpers/accept-terms";
 
 async function login(page: Page, email: string, password: string) {
   await page.goto("/admin/login");
@@ -56,7 +57,7 @@ test("financial reconciliation rejects unauthenticated, unauthorized and fabrica
     expect(devRes.ok()).toBe(true);
     const { initData } = (await devRes.json()) as { initData: string };
     const custHeaders = { "X-Telegram-Init-Data": initData };
-    expect((await page.request.post("/api/miniapp/terms/accept", { headers: custHeaders })).ok()).toBe(true);
+    expect((await acceptFixtureTermsHttp(page.request, custHeaders)).ok()).toBe(true);
     const prodJson = (await (await page.request.get("/api/miniapp/products?inStock=true", { headers: custHeaders })).json()) as {
       items: Array<{ id: string; sellingPriceXtr: number }>;
     };

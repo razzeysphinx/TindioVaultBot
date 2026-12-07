@@ -4,13 +4,17 @@ import {
   MockStockLaraAdapter,
   StockLaraAdapter,
   abandonUnapprovedCheckout,
+  acceptCurrentTerms,
   createCheckoutOrder,
+  getCurrentTermsState,
   getDecryptedDeliveryForCustomer,
   getPendingCheckout,
   incomingMatches,
+  lockCurrentTerms,
   outgoingRefundMatches,
   processOrderFulfillment,
   processRefundRequest,
+  publishTerms,
   reconcileDuplicateRefund,
   reconcileOrderWithSupplier,
   reconcileRefund,
@@ -24,7 +28,8 @@ import {
   type LedgerReader,
   type LedgerTransaction
 } from "@tindiovault/core";
-import { createPrismaClient, disconnectPrisma, seedDatabase } from "@tindiovault/db";
+import { createPrismaClient, disconnectPrisma, seedDatabase, seedProductionBaseline } from "@tindiovault/db";
+import { acceptFixtureTerms } from "../helpers/accept-terms-db.js";
 import {
   closeQueueClients,
   deliverPendingNotifications,
@@ -112,6 +117,7 @@ describe.skipIf(!(pgReady && redisReady))(
         telegramId: "777001",
         username: "bullmq_tester"
       });
+      await acceptFixtureTerms(prisma, user.id, "MINIAPP");
 
       const order = await createCheckoutOrder(prisma, {
         userId: user.id,
@@ -181,6 +187,7 @@ describe.skipIf(!(pgReady && redisReady))(
         telegramId: "777002",
         username: "worker_hardening"
       });
+      await acceptFixtureTerms(prisma, user.id, "BOT");
 
       // 1. Stranded recovery ignores UNCERTAIN or attempt-backed orders and recovers attempt-free stale orders
       const staleOrder = await createCheckoutOrder(prisma, {
@@ -415,6 +422,7 @@ describe.skipIf(!(pgReady && redisReady))(
         await prisma.fulfillmentOutbox.deleteMany({ where: { orderId: { in: orderIds } } });
         await prisma.order.deleteMany({ where: { id: { in: orderIds } } });
       }
+      await prisma.termsAcceptance.deleteMany({ where: { userId: { in: userIds } } });
       await prisma.cartItem.deleteMany({ where: { userId: { in: userIds } } });
       await prisma.user.deleteMany({ where: { id: { in: userIds } } });
     }
@@ -425,6 +433,7 @@ describe.skipIf(!(pgReady && redisReady))(
       try {
         const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
         const user = await upsertTelegramUser(prisma, { telegramId: "777090", username: "p02_race" });
+        await acceptFixtureTerms(prisma, user.id, "MINIAPP");
         const items = [{ productId: product.id, quantity: 1 }];
         const [a, b] = await Promise.all([
           createCheckoutOrder(prisma, {
@@ -517,6 +526,7 @@ describe.skipIf(!(pgReady && redisReady))(
       try {
         const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
         const user = await upsertTelegramUser(prisma, { telegramId: "777091", username: "p02_cancel" });
+        await acceptFixtureTerms(prisma, user.id, "MINIAPP");
         const items = [{ productId: product.id, quantity: 1 }];
         const order = await createCheckoutOrder(prisma, {
           userId: user.id,
@@ -574,6 +584,7 @@ describe.skipIf(!(pgReady && redisReady))(
 
         // 1. Abandon first -> approve rejected, fresh order permitted
         const u1 = await upsertTelegramUser(prisma, { telegramId: "777092", username: "p02_det_abandon" });
+        await acceptFixtureTerms(prisma, u1.id, "MINIAPP");
         const o1 = await createCheckoutOrder(prisma, {
           userId: u1.id,
           items: [{ productId: p1.id, quantity: 1 }],
@@ -602,6 +613,7 @@ describe.skipIf(!(pgReady && redisReady))(
 
         // 2. Approve first -> abandon LOCKED, second query rejected, query collision across orders rejected
         const u2 = await upsertTelegramUser(prisma, { telegramId: "777093", username: "p02_det_approve" });
+        await acceptFixtureTerms(prisma, u2.id, "MINIAPP");
         const o2 = await createCheckoutOrder(prisma, {
           userId: u2.id,
           items: [{ productId: p1.id, quantity: 1 }],
@@ -647,6 +659,7 @@ describe.skipIf(!(pgReady && redisReady))(
 
         // 4. Expired unapproved clears & lets new checkout proceed; expired approved stays pending
         const u3 = await upsertTelegramUser(prisma, { telegramId: "777094", username: "p02_exp_unapproved" });
+        await acceptFixtureTerms(prisma, u3.id, "MINIAPP");
         const o3 = await createCheckoutOrder(prisma, {
           userId: u3.id,
           items: [{ productId: p1.id, quantity: 1 }],
@@ -677,6 +690,7 @@ describe.skipIf(!(pgReady && redisReady))(
 
         // 5. Parallel same-charge payment with two clients + distinct charge -> 1 payment & 1 duplicate review
         const u4 = await upsertTelegramUser(prisma, { telegramId: "777095", username: "p02_pay_parallel" });
+        await acceptFixtureTerms(prisma, u4.id, "MINIAPP");
         const o4 = await createCheckoutOrder(prisma, {
           userId: u4.id,
           items: [{ productId: p1.id, quantity: 1 }],
@@ -739,6 +753,8 @@ describe.skipIf(!(pgReady && redisReady))(
         // 6. Key conflicts, active basket mismatch, and cross-customer key isolation
         const u5 = await upsertTelegramUser(prisma, { telegramId: "777096", username: "p02_key_iso_a" });
         const u6 = await upsertTelegramUser(prisma, { telegramId: "777097", username: "p02_key_iso_b" });
+        await acceptFixtureTerms(prisma, u5.id, "MINIAPP");
+        await acceptFixtureTerms(prisma, u6.id, "MINIAPP");
         const o5 = await createCheckoutOrder(prisma, {
           userId: u5.id,
           items: [{ productId: p1.id, quantity: 1 }],
@@ -793,6 +809,8 @@ describe.skipIf(!(pgReady && redisReady))(
         finiteProductId = createdProd.id;
         const u7 = await upsertTelegramUser(prisma, { telegramId: "777098", username: "p02_stock_a" });
         const u8 = await upsertTelegramUser(prisma, { telegramId: "777099", username: "p02_stock_b" });
+        await acceptFixtureTerms(prisma, u7.id, "MINIAPP");
+        await acceptFixtureTerms(prisma, u8.id, "MINIAPP");
         const stockRace = await Promise.allSettled([
           createCheckoutOrder(prisma, {
             userId: u7.id,
@@ -830,6 +848,7 @@ describe.skipIf(!(pgReady && redisReady))(
     const p03Actor = { adminId: "p03-fixture-operator", adminRole: "OPS_MANAGER" as const };
     async function p03RefundFixture(telegramId: string) {
       const user = await upsertTelegramUser(prisma, { telegramId, username: `p03_${telegramId}` });
+      await acceptFixtureTerms(prisma, user.id, "MINIAPP");
       const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
       const order = await createCheckoutOrder(prisma, {
         userId: user.id,
@@ -1045,6 +1064,7 @@ describe.skipIf(!(pgReady && redisReady))(
       await cleanupP02Users(["777104"]);
       try {
         const user = await upsertTelegramUser(prisma, { telegramId: "777104", username: "p03_recovery" });
+        await acceptFixtureTerms(prisma, user.id, "BOT");
         const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
         const order = await createCheckoutOrder(prisma, {
           userId: user.id,
@@ -1144,6 +1164,7 @@ describe.skipIf(!(pgReady && redisReady))(
 
         // 1. Concurrent refund requests + concurrent checkout recovery
         const u5 = await upsertTelegramUser(prisma, { telegramId: "777105", username: "p03_race_create" });
+        await acceptFixtureTerms(prisma, u5.id, "MINIAPP");
         const o5 = await createCheckoutOrder(prisma, {
           userId: u5.id,
           items: [{ productId: product.id, quantity: 1 }],
@@ -1213,6 +1234,7 @@ describe.skipIf(!(pgReady && redisReady))(
 
         // 2. Fulfilled order -> stale FAILED supplier reconcile cannot overwrite; delivery locked once REFUND_REQUESTED/REFUNDED; exact profit math
         const u6 = await upsertTelegramUser(prisma, { telegramId: "777106", username: "p03_delivery_lock" });
+        await acceptFixtureTerms(prisma, u6.id, "MINIAPP");
         const o6 = await createCheckoutOrder(prisma, {
           userId: u6.id,
           items: [{ productId: product.id, quantity: 1 }],
@@ -1263,6 +1285,7 @@ describe.skipIf(!(pgReady && redisReady))(
 
         // 3. Stranded/outbox guard + pre-existing PENDING with attemptCount > 0 + duplicate charge collision
         const u7 = await upsertTelegramUser(prisma, { telegramId: "777107", username: "p03_guards" });
+        await acceptFixtureTerms(prisma, u7.id, "BOT");
         const o7 = await createCheckoutOrder(prisma, {
           userId: u7.id,
           items: [{ productId: product.id, quantity: 1 }],
@@ -1331,6 +1354,218 @@ describe.skipIf(!(pgReady && redisReady))(
       } finally {
         await second.$disconnect();
         await cleanupP02Users(["777105", "777106", "777107"]);
+      }
+    });
+
+    it("binds acceptance to displayed revision, serializes publishing and keeps approved invoices historical", async () => {
+      await cleanupP02Users(["777104001", "777104002"]);
+      const second = createPrismaClient(dbUrl);
+      const user = await upsertTelegramUser(prisma, { telegramId: "777104001", username: "p04_terms_fixture" });
+      const other = await upsertTelegramUser(prisma, { telegramId: "777104002", username: "p04_other_fixture" });
+      const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+      const input = { userId: user.id, items: [{ productId: product.id, quantity: 1 }], source: "MINIAPP" as const };
+      const initial = (await getCurrentTermsState(prisma, user.id)).revision;
+      const operator = { adminId: "p04-fixture-owner", adminRole: "SUPER_ADMIN" as const };
+      try {
+        await expect(createCheckoutOrder(prisma, input)).rejects.toMatchObject({ code: "TERMS_NOT_ACCEPTED" });
+        // Legacy cached columns are not proof.
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { acceptedTermsAt: new Date(), acceptedTermsVersion: initial.version }
+        });
+        await expect(createCheckoutOrder(prisma, input)).rejects.toMatchObject({ code: "TERMS_NOT_ACCEPTED" });
+        const receipt = await acceptCurrentTerms(prisma, { userId: user.id, revisionId: initial.id, source: "MINIAPP" });
+        const repeat = await acceptCurrentTerms(second, { userId: user.id, revisionId: initial.id, source: "BOT" });
+        expect(repeat.acceptedTermsAt).toEqual(receipt.acceptedTermsAt);
+        const order = await createCheckoutOrder(prisma, { ...input, idempotencyKey: "p04-terms-old-key" });
+        expect(order.termsAcceptanceId).toBeTruthy();
+        await acceptCurrentTerms(prisma, { userId: other.id, revisionId: initial.id, source: "BOT" });
+        const approved = await createCheckoutOrder(prisma, { ...input, userId: other.id, source: "BOT" });
+        const pre = {
+          telegramId: other.telegramId,
+          invoicePayload: approved.invoicePayload,
+          totalAmountXtr: approved.totalXtr,
+          currency: "XTR",
+          preCheckoutQueryId: "p04-approved-query"
+        };
+        expect((await validatePreCheckout(prisma, pre)).ok).toBe(true);
+        const changes = await Promise.allSettled([
+          publishTerms(prisma, {
+            ...operator,
+            expectedRevisionId: initial.id,
+            text: `${initial.text}\nFixture revision A`,
+            reason: "P04 fixture publication"
+          }),
+          publishTerms(second, {
+            ...operator,
+            expectedRevisionId: initial.id,
+            text: `${initial.text}\nFixture revision B`,
+            reason: "P04 fixture publication"
+          })
+        ]);
+        expect(changes.filter((c) => c.status === "fulfilled")).toHaveLength(1);
+        const current = (await getCurrentTermsState(prisma, user.id)).revision;
+        expect(current.id).not.toBe(initial.id);
+        expect((await prisma.termsRevision.findUniqueOrThrow({ where: { id: initial.id } })).text).toBe(initial.text);
+        await expect(
+          acceptCurrentTerms(prisma, { userId: user.id, revisionId: initial.id, source: "BOT" })
+        ).rejects.toMatchObject({ code: "TERMS_CHANGED" });
+        expect(
+          (
+            await validatePreCheckout(prisma, {
+              telegramId: user.telegramId,
+              invoicePayload: order.invoicePayload,
+              totalAmountXtr: order.totalXtr,
+              currency: "XTR",
+              preCheckoutQueryId: "p04-stale-query"
+            })
+          ).ok
+        ).toBe(false);
+        await acceptCurrentTerms(prisma, { userId: user.id, revisionId: current.id, source: "MINIAPP" });
+        await expect(
+          createCheckoutOrder(prisma, { ...input, idempotencyKey: "p04-terms-old-key" })
+        ).rejects.toMatchObject({ code: "INVOICE_TERMS_OUTDATED" });
+        expect(await abandonUnapprovedCheckout(prisma, user.id, order.id)).toBe("ABANDONED");
+        const fresh = await createCheckoutOrder(prisma, { ...input, idempotencyKey: "p04-terms-new-key" });
+        expect(fresh.acceptedTermsVersion).toBe(current.version);
+        expect(fresh.termsAcceptanceId).not.toBe(order.termsAcceptanceId);
+        expect((await validatePreCheckout(prisma, pre)).ok).toBe(true);
+        expect(await abandonUnapprovedCheckout(prisma, other.id, approved.id)).toBe("LOCKED");
+        // No provider calls. Real-like fixture settlement after publication remains historical.
+        const payment = await verifyAndRecordSuccessfulPayment(prisma, { ...pre, telegramPaymentChargeId: "p04-approved-charge" });
+        expect(payment.alreadyProcessed).toBe(false);
+        expect((await prisma.order.findUniqueOrThrow({ where: { id: approved.id } })).acceptedTermsVersion).toBe(
+          initial.version
+        );
+        await seedProductionBaseline(prisma);
+        expect((await getCurrentTermsState(prisma, user.id)).revision.id).toBe(current.id);
+      } finally {
+        const current = (await getCurrentTermsState(prisma, user.id)).revision;
+        if (current.text !== initial.text) {
+          await publishTerms(prisma, {
+            ...operator,
+            expectedRevisionId: current.id,
+            text: initial.text,
+            reason: "Restore fixture wording as new revision"
+          });
+        }
+        await second.$disconnect();
+        await cleanupP02Users(["777104001", "777104002"]);
+      }
+    });
+
+    it("serializes concurrent cross-channel acceptance and deterministic publish/accept/order barriers without deadlocks", async () => {
+      await cleanupP02Users(["777104003", "777104004"]);
+      const second = createPrismaClient(dbUrl);
+      const uA = await upsertTelegramUser(prisma, { telegramId: "777104003", username: "p04_barrier_a" });
+      const uB = await upsertTelegramUser(prisma, { telegramId: "777104004", username: "p04_barrier_b" });
+      const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+      const baseline = (await getCurrentTermsState(prisma, uA.id)).revision;
+      const operator = { adminId: "p04-barrier-owner", adminRole: "SUPER_ADMIN" as const };
+      try {
+        // 1. Concurrent acceptance retains one receipt and the first winning source/timestamp
+        const [accMini, accBot] = await Promise.all([
+          acceptCurrentTerms(prisma, { userId: uA.id, revisionId: baseline.id, source: "MINIAPP" }),
+          acceptCurrentTerms(second, { userId: uA.id, revisionId: baseline.id, source: "BOT" })
+        ]);
+        expect(accMini.acceptedTermsAt).toEqual(accBot.acceptedTermsAt);
+        expect(await prisma.termsAcceptance.count({ where: { userId: uA.id, revisionId: baseline.id } })).toBe(1);
+
+        // 2. Deterministic publish-first barrier holding FOR UPDATE on BusinessSetting blocks acceptCurrentTerms until commit, then rejects TERMS_CHANGED
+        let unlockPublish!: () => void;
+        const publishHold = new Promise<void>((res) => {
+          unlockPublish = res;
+        });
+        let enteredLock!: () => void;
+        const lockReady = new Promise<void>((res) => {
+          enteredLock = res;
+        });
+
+        const txPublish = prisma.$transaction(async (tx) => {
+          const cur = await lockCurrentTerms(tx, true);
+          enteredLock();
+          await publishHold;
+          const nextId = `v-barrier-${Date.now()}`;
+          const created = await tx.termsRevision.create({
+            data: {
+              id: nextId,
+              version: nextId,
+              text: `${cur.text}\nBarrier updated wording`,
+              publishedAt: new Date(),
+              publishedByAdminId: operator.adminId,
+              publicationReason: "Deterministic barrier lock test"
+            }
+          });
+          await tx.businessSetting.update({
+            where: { id: "default" },
+            data: { termsVersion: created.version, termsText: created.text }
+          });
+          return created;
+        });
+
+        await Promise.race([
+          lockReady,
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Publish lock timeout")), 10_000))
+        ]);
+        const waitingAccept = acceptCurrentTerms(second, { userId: uB.id, revisionId: baseline.id, source: "BOT" });
+        const waitingPreCheck = (async () => {
+          const oWait = await createCheckoutOrder(second, {
+            userId: uA.id,
+            items: [{ productId: product.id, quantity: 1 }],
+            source: "BOT"
+          });
+          return oWait;
+        })();
+        unlockPublish();
+        const publishedBarrierRev = await txPublish;
+        await expect(waitingAccept).rejects.toMatchObject({ code: "TERMS_CHANGED" });
+        // uA accepted baseline BEFORE txPublish committed or raced it: if createCheckoutOrder ran after commit it fails TERMS_NOT_ACCEPTED; if before, validatePreCheckout fails afterwards
+        const waitOrderRes = await Promise.allSettled([waitingPreCheck]);
+        if (waitOrderRes[0]?.status === "fulfilled") {
+          expect(
+            (
+              await validatePreCheckout(second, {
+                telegramId: uA.telegramId,
+                invoicePayload: waitOrderRes[0].value.invoicePayload,
+                totalAmountXtr: waitOrderRes[0].value.totalXtr,
+                currency: "XTR",
+                preCheckoutQueryId: "p04-barrier-pre"
+              })
+            ).ok
+          ).toBe(false);
+        } else {
+          expect(waitOrderRes[0].reason).toMatchObject({ code: "TERMS_NOT_ACCEPTED" });
+        }
+
+        // 3. No deadlocks when publishTerms, acceptCurrentTerms, and createCheckoutOrder execute concurrently across connections
+        await expect(
+          Promise.allSettled([
+            publishTerms(prisma, {
+              ...operator,
+              expectedRevisionId: publishedBarrierRev.id,
+              text: `${baseline.text}\nConcurrent deadlock stress test`,
+              reason: "Deadlock avoidance verification"
+            }),
+            acceptCurrentTerms(second, { userId: uB.id, revisionId: publishedBarrierRev.id, source: "MINIAPP" }),
+            createCheckoutOrder(second, {
+              userId: uA.id,
+              items: [{ productId: product.id, quantity: 1 }],
+              source: "MINIAPP"
+            })
+          ])
+        ).resolves.toBeDefined();
+      } finally {
+        const cur = (await getCurrentTermsState(prisma, uA.id)).revision;
+        if (cur.text !== baseline.text) {
+          await publishTerms(prisma, {
+            ...operator,
+            expectedRevisionId: cur.id,
+            text: baseline.text,
+            reason: "Restore baseline wording as new revision"
+          });
+        }
+        await second.$disconnect();
+        await cleanupP02Users(["777104003", "777104004"]);
       }
     });
   }

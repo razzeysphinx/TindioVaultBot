@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { acceptFixtureTermsHttp } from "../helpers/accept-terms";
 
 async function openCart(page: Page, telegramId = "9900556600", outcome?: string) {
   const signed = await page.request.post("/api/miniapp/dev-session", { data: { telegramId, username: `test_${telegramId}` } });
@@ -47,7 +48,7 @@ test("server rejects changed price before creating a checkout", async ({ request
   expect(signed.ok()).toBe(true);
   const { initData } = await signed.json() as { initData: string };
   const headers = { "X-Telegram-Init-Data": initData };
-  const terms = await request.post("/api/miniapp/terms/accept", { headers });
+  const terms = await acceptFixtureTermsHttp(request, headers);
   expect(terms.ok()).toBe(true);
   const catalog = await request.get("/api/miniapp/products?inStock=true", { headers });
   const { items } = await catalog.json() as { items: Array<{ id: string; sellingPriceXtr: number }> };
@@ -70,7 +71,7 @@ test("order status is private to its owner", async ({ request }) => {
   };
   const owner = await session("9900556602");
   const other = await session("9900556603");
-  expect((await request.post("/api/miniapp/terms/accept", { headers: owner })).ok()).toBe(true);
+  expect((await acceptFixtureTermsHttp(request, owner)).ok()).toBe(true);
   const catalog = await request.get("/api/miniapp/products?inStock=true", { headers: owner });
   const item = (await catalog.json()).items[0];
   const created = await request.post("/api/miniapp/checkout", { headers: owner, data: { items: [{ productId: item.id, quantity: 1 }], expectedTotalXtr: item.sellingPriceXtr, idempotencyKey: "order-status-fixture-01" } });

@@ -1,7 +1,14 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Update } from "grammy/types";
 import { createTelegramBot } from "@tindiovault/bot";
-import { createCheckoutOrder, resetEnvCache, upsertTelegramUser } from "@tindiovault/core";
+import {
+  createCheckoutOrder,
+  getCurrentTermsState,
+  publishTerms,
+  resetEnvCache,
+  upsertTelegramUser
+} from "@tindiovault/core";
+import { acceptFixtureTerms } from "../helpers/accept-terms-db.js";
 import {
   createPrismaClient,
   disconnectPrisma,
@@ -35,7 +42,7 @@ describe("grammY Bot commands and Stars payment handlers", () => {
         "FulfillmentOutbox", "SupplierSyncCursor", "CheckoutRequestAlias",
         "TicketMessage", "SupportTicket", "SupplierOrderAttempt", "SupplierSyncLog",
         "RefundRequest", "PaymentTransaction", "OrderDelivery", "OrderItem",
-        "Order", "CartItem", "Product", "Category", "User", "AdminUser",
+        "Order", "TermsAcceptance", "TermsRevision", "CartItem", "Product", "Category", "User", "AdminUser",
         "BusinessSetting", "AuditLog", "BusinessReport"
       CASCADE;
     `);
@@ -179,6 +186,7 @@ describe("grammY Bot commands and Stars payment handlers", () => {
       where: { sku: "TV-DEV-JETBRAINS-1M" }
     });
     const user = await upsertTelegramUser(prisma, { telegramId: "88002", username: "buyer_tg" });
+    await acceptFixtureTerms(prisma, user.id, "BOT");
     const order = await createCheckoutOrder(prisma, {
       userId: user.id,
       items: [{ productId: product.id, quantity: 1 }],
@@ -327,6 +335,7 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     const { bot, calls } = createHarnessBot();
     const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
     const buyer = await upsertTelegramUser(prisma, { telegramId: "88055", username: "p02_bot_buyer" });
+    await acceptFixtureTerms(prisma, buyer.id, "BOT");
     const order = await createCheckoutOrder(prisma, {
       userId: buyer.id,
       items: [{ productId: product.id, quantity: 1 }],
@@ -334,8 +343,10 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     });
 
     // Unapproved invoice abandon succeeds and prevents future pre-checkout approval
+    const abandoner = await upsertTelegramUser(prisma, { telegramId: "88056", username: "p02_bot_abandon" });
+    await acceptFixtureTerms(prisma, abandoner.id, "BOT");
     const unapprovedOrder = await createCheckoutOrder(prisma, {
-      userId: (await upsertTelegramUser(prisma, { telegramId: "88056", username: "p02_bot_abandon" })).id,
+      userId: abandoner.id,
       items: [{ productId: product.id, quantity: 1 }],
       source: "BOT"
     });
@@ -447,6 +458,7 @@ describe("grammY Bot commands and Stars payment handlers", () => {
 
     // Blocked customer with genuine successful_payment records payment as HELD and never reveals delivery
     const blockedBuyer = await upsertTelegramUser(prisma, { telegramId: "88057", username: "p02_blocked_buyer" });
+    await acceptFixtureTerms(prisma, blockedBuyer.id, "BOT");
     const blockedOrder = await createCheckoutOrder(prisma, {
       userId: blockedBuyer.id,
       items: [{ productId: product.id, quantity: 1 }],
@@ -478,5 +490,97 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     expect(savedBlockedOrder.requiresManualReview).toBe(true);
     expect(await prisma.paymentTransaction.count({ where: { orderId: blockedOrder.id, status: "VERIFIED" } })).toBe(1);
     expect(await prisma.fulfillmentOutbox.count({ where: { orderId: blockedOrder.id } })).toBe(0);
+  });
+
+  it("enforces versioned terms display, legacy callback neutrality, long-text chunking, cross-channel acceptance, and stale invoice guards in Bot", async () => {
+    const { bot, calls } = createHarnessBot();
+    const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+    const user = await upsertTelegramUser(prisma, { telegramId: "88070", username: "p04_bot_user" });
+    const { revision: initialRev } = await getCurrentTermsState(prisma, user.id);
+
+    const cb = (uid: number, fromId: number, data: string): Update => ({
+      update_id: uid,
+      callback_query: {
+        id: `cb_${uid}`,
+        from: { id: fromId, is_bot: false, first_name: "BotUser" },
+        chat_instance: `chat_${fromId}`,
+        data,
+        message: { message_id: uid, date: 1, chat: { id: fromId, type: "private", first_name: "BotUser" }, text: "Prompt" }
+      }
+    });
+
+    // 1. Unaccepted buy click shows displayed Terms instead of creating an invoice; callback length <= 64
+    await bot.handleUpdate(cb(400, 88070, `buy:${product.id}:1`));
+    expect(await prisma.order.count({ where: { userId: user.id } })).toBe(0);
+    expect(await prisma.termsAcceptance.count({ where: { userId: user.id } })).toBe(0);
+    const acceptMarkup = JSON.stringify(calls.at(-1)?.payload.reply_markup);
+    expect(acceptMarkup).toContain(`terms:accept:${initialRev.id}`);
+    expect(Buffer.byteLength(`terms:accept:${initialRev.id}`, "utf8")).toBeLessThanOrEqual(64);
+
+    // 2. Legacy callbacks terms:accept and terms:accept_buy NEVER record acceptance or checkout
+    await bot.handleUpdate(cb(401, 88070, "terms:accept"));
+    await bot.handleUpdate(cb(402, 88070, `terms:accept_buy:${product.id}:1`));
+    expect(await prisma.termsAcceptance.count({ where: { userId: user.id } })).toBe(0);
+    expect(await prisma.order.count({ where: { userId: user.id } })).toBe(0);
+
+    // 3. Long terms text (>1600 code points with surrogate-pair emoji) splits cleanly across pages
+    const longText = `${"📜".repeat(400)} ${"Legal clause wording. ".repeat(75)}`;
+    const revLong = await publishTerms(prisma, {
+      adminId: "owner-1",
+      adminRole: "SUPER_ADMIN",
+      expectedRevisionId: initialRev.id,
+      text: longText,
+      reason: "Test surrogate-pair safe chunking"
+    });
+    const beforeLongCount = calls.length;
+    await bot.handleUpdate(cb(403, 88070, "terms:view"));
+    const longReplies = calls.slice(beforeLongCount).filter((c) => c.method === "sendMessage");
+    expect(longReplies.length).toBeGreaterThanOrEqual(3); // 2+ text chunks + final accept prompt
+    expect(String(longReplies[0]?.payload.text)).toContain("Terms & Conditions — 1/");
+    expect(longReplies[0]?.payload.parse_mode).toBeUndefined();
+    expect(JSON.stringify(longReplies.at(-1)?.payload.reply_markup)).toContain(`terms:accept:${revLong.id}`);
+
+    // 4. Clicking stale revision callback rejects and re-displays current revision
+    await bot.handleUpdate(cb(404, 88070, `terms:accept:${initialRev.id}`));
+    expect(await prisma.termsAcceptance.count({ where: { userId: user.id } })).toBe(0);
+    expect(calls.some((c) => String(c.payload.text).includes("Terms have changed"))).toBe(true);
+
+    // 5. Exact displayed revision callback creates one acceptance, shared across channels
+    await bot.handleUpdate(cb(405, 88070, `terms:accept:${revLong.id}`));
+    expect(await prisma.termsAcceptance.count({ where: { userId: user.id, revisionId: revLong.id } })).toBe(1);
+    await bot.handleUpdate(cb(406, 88070, `buy:${product.id}:1`));
+    const createdOrder = await prisma.order.findFirstOrThrow({ where: { userId: user.id } });
+    expect(createdOrder.acceptedTermsVersion).toBe(revLong.version);
+    expect(createdOrder.termsAcceptanceId).toBeTruthy();
+
+    // 6. Publishing a newer revision marks unapproved order detail outdated (hides Resume, keeps Abandon)
+    const revAfter = await publishTerms(prisma, {
+      adminId: "owner-1",
+      adminRole: "SUPER_ADMIN",
+      expectedRevisionId: revLong.id,
+      text: "Updated short revision after order created.",
+      reason: "Test stale order detail UI"
+    });
+    const beforeOrderDetail = calls.length;
+    await bot.handleUpdate(cb(407, 88070, `order:${createdOrder.id}`));
+    const detailCall = calls.slice(beforeOrderDetail).at(-1)?.payload;
+    expect(String(detailCall?.text)).toContain("Terms changed since this invoice was created");
+    expect(JSON.stringify(detailCall?.reply_markup)).not.toContain(`buy:${product.id}`);
+    expect(JSON.stringify(detailCall?.reply_markup)).toContain(`checkout_abandon:${createdOrder.id}`);
+
+    // Buying after new terms publish shows Terms/Orders buttons without implicit checkout
+    const beforeStaleBuy = calls.length;
+    await bot.handleUpdate(cb(408, 88070, `buy:${product.id}:1`));
+    expect(
+      calls.slice(beforeStaleBuy).some((c) => (JSON.stringify(c.payload.reply_markup) ?? "").includes(`terms:accept:${revAfter.id}`))
+    ).toBe(true);
+
+    // Blocked customer clicking accept cannot create receipt
+    const blockedUser = await upsertTelegramUser(prisma, { telegramId: "88071", username: "blocked_p04_bot" });
+    await prisma.user.update({ where: { id: blockedUser.id }, data: { isBlocked: true } });
+    const beforeBlocked = calls.length;
+    await bot.handleUpdate(cb(409, 88071, `terms:accept:${revAfter.id}`));
+    expect(await prisma.termsAcceptance.count({ where: { userId: blockedUser.id } })).toBe(0);
+    expect(calls.slice(beforeBlocked).some((c) => String(c.payload.text).includes("Customer suspended"))).toBe(true);
   });
 });

@@ -5,9 +5,12 @@ import {
   MockStockLaraAdapter,
   PaymentNotVerifiedError,
   SupplierCatalogUnchangedError,
+  TermsError,
   type SupplierAdapter,
+  acceptCurrentTerms,
   adminSetProductAuthorization,
   createCheckoutOrder,
+  getCurrentTerms,
   getDashboardAnalytics,
   getDecryptedDeliveryForCustomer,
   hasStock,
@@ -15,15 +18,18 @@ import {
   listPublicProducts,
   processOrderFulfillment,
   processRefundRequest,
+  publishTerms,
   reconcileRefund,
   reconcileOrderWithSupplier,
   requestOrderRefund,
   resetEnvCache,
+  simulateDevPaymentForOrder,
   syncCatalogFromSupplier,
   upsertTelegramUser,
   validatePreCheckout,
   verifyAndRecordSuccessfulPayment
 } from "@tindiovault/core";
+import { acceptFixtureTerms } from "../helpers/accept-terms-db.js";
 import {
   createPrismaClient,
   seedDatabase,
@@ -65,6 +71,8 @@ describe("TindioVault PostgreSQL integration flows", () => {
         "OrderDelivery",
         "OrderItem",
         "Order",
+        "TermsAcceptance",
+        "TermsRevision",
         "CartItem",
         "Product",
         "Category",
@@ -91,6 +99,7 @@ describe("TindioVault PostgreSQL integration flows", () => {
       telegramId: "10001",
       username: "alice"
     });
+    await acceptFixtureTerms(prisma, customer.id);
 
     await expect(
       createCheckoutOrder(prisma, {
@@ -160,6 +169,7 @@ describe("TindioVault PostgreSQL integration flows", () => {
     });
     const alice = await upsertTelegramUser(prisma, { telegramId: "20001", username: "alice" });
     const bob = await upsertTelegramUser(prisma, { telegramId: "20002", username: "bob" });
+    await acceptFixtureTerms(prisma, alice.id, "BOT");
 
     const order = await createCheckoutOrder(prisma, {
       userId: alice.id,
@@ -232,6 +242,7 @@ describe("TindioVault PostgreSQL integration flows", () => {
       where: { sku: "TV-SEC-PROTON-3M" }
     });
     const user = await upsertTelegramUser(prisma, { telegramId: "30001" });
+    await acceptFixtureTerms(prisma, user.id);
 
     await expect(
       createCheckoutOrder(prisma, {
@@ -270,6 +281,7 @@ describe("TindioVault PostgreSQL integration flows", () => {
       where: { sku: "TV-MED-DESIGNPRO-1M" }
     });
     const user = await upsertTelegramUser(prisma, { telegramId: "40001" });
+    await acceptFixtureTerms(prisma, user.id);
 
     // Outage trips circuit breaker on repeated reads
     adapter.setFaultMode("outage");
@@ -326,6 +338,7 @@ describe("TindioVault PostgreSQL integration flows", () => {
       where: { sku: "TV-DEV-JETBRAINS-1M" }
     });
     const user = await upsertTelegramUser(prisma, { telegramId: "50001" });
+    await acceptFixtureTerms(prisma, user.id);
 
     const order = await createCheckoutOrder(prisma, {
       userId: user.id,
@@ -431,6 +444,8 @@ describe("TindioVault PostgreSQL integration flows", () => {
       telegramId: "61002",
       username: "bob_live"
     });
+    await acceptFixtureTerms(prisma, alice.id);
+    await acceptFixtureTerms(prisma, bob.id);
 
     // 1. Checkout idempotency scoped to customer + items
     const first = await createCheckoutOrder(prisma, {
@@ -561,6 +576,7 @@ describe("TindioVault PostgreSQL integration flows", () => {
       telegramId: "62001",
       username: "manual_buyer"
     });
+    await acceptFixtureTerms(prisma, user.id);
 
     // Sync an unlimited manual item and an unlimited instant item via fake adapter
     const fakeProducts = [
@@ -807,6 +823,7 @@ describe("TindioVault PostgreSQL integration flows", () => {
     const p1 = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
     const p2 = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-SEC-PROTON-3M" } });
     const user = await upsertTelegramUser(prisma, { telegramId: "63001" });
+    await acceptFixtureTerms(prisma, user.id);
 
     // Order in SUPPLIER_PROCESSING preserves status when refund requested, and admin approval is blocked
     adapter.setFaultMode("uncertain_then_reconcile_fulfilled");
@@ -956,5 +973,121 @@ describe("TindioVault PostgreSQL integration flows", () => {
     expect(stillVerifiedPayment.status).toBe("VERIFIED");
     const stillRefReqOrder = await prisma.order.findUniqueOrThrow({ where: { id: multiOrder.id } });
     expect(stillRefReqOrder.status).toBe("REFUND_REQUESTED");
+  });
+
+  it("enforces versioned terms publication RBAC, seed safety, blocked-user guards, and simulated vs genuine payment rules", async () => {
+    const current = await getCurrentTerms(prisma);
+    expect(current.version).toBe("2026-12-02");
+
+    // Non-owner cannot publish
+    await expect(
+      publishTerms(prisma, {
+        adminId: "analyst-1",
+        adminRole: "ANALYST",
+        expectedRevisionId: current.id,
+        text: `${current.text}\nUnauthorized attempt`,
+        reason: "Unauthorized edit"
+      })
+    ).rejects.toThrow(ForbiddenError);
+
+    // Owner malformed, unchanged, and stale expectedRevisionId rejections
+    await expect(
+      publishTerms(prisma, {
+        adminId: "owner-1",
+        adminRole: "SUPER_ADMIN",
+        expectedRevisionId: current.id,
+        text: "Too short",
+        reason: "Valid reason length"
+      })
+    ).rejects.toMatchObject({ code: "INVALID_TERMS" });
+
+    await expect(
+      publishTerms(prisma, {
+        adminId: "owner-1",
+        adminRole: "SUPER_ADMIN",
+        expectedRevisionId: current.id,
+        text: current.text,
+        reason: "Valid reason length"
+      })
+    ).rejects.toMatchObject({ code: "UNCHANGED_TERMS" });
+
+    await expect(
+      publishTerms(prisma, {
+        adminId: "owner-1",
+        adminRole: "SUPER_ADMIN",
+        expectedRevisionId: "stale-rev-id",
+        text: `${current.text}\nStale revision test`,
+        reason: "Valid reason length"
+      })
+    ).rejects.toMatchObject({ code: "TERMS_CHANGED" });
+
+    // Owner publishes new revision; previous revision remains immutable; re-seeding preserves published revision
+    const v2 = await publishTerms(prisma, {
+      adminId: "owner-1",
+      adminRole: "SUPER_ADMIN",
+      expectedRevisionId: current.id,
+      text: `${current.text}\nPublished v2 clause`,
+      reason: "Owner P04 legal test publication"
+    });
+    expect(v2.publishedAt).not.toBeNull();
+    expect((await prisma.termsRevision.findUniqueOrThrow({ where: { id: current.id } })).text).toBe(current.text);
+
+    await Promise.all([seedDatabase(prisma), seedDatabase(prisma)]);
+    expect((await getCurrentTerms(prisma)).id).toBe(v2.id);
+    expect(await prisma.termsAcceptance.count()).toBe(0);
+
+    // Blocked user cannot accept terms
+    const blocked = await upsertTelegramUser(prisma, { telegramId: "64001", username: "blocked_p04" });
+    await prisma.user.update({ where: { id: blocked.id }, data: { isBlocked: true } });
+    await expect(
+      acceptCurrentTerms(prisma, { userId: blocked.id, revisionId: v2.id, source: "MINIAPP" })
+    ).rejects.toMatchObject({ code: "USER_BLOCKED" });
+
+    // Simulated payment blocks stale unapproved invoice after terms change, while genuine settlement still records
+    const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+    const simUser = await upsertTelegramUser(prisma, { telegramId: "64002", username: "sim_p04" });
+    await acceptCurrentTerms(prisma, { userId: simUser.id, revisionId: v2.id, source: "MINIAPP" });
+    const staleSimOrder = await createCheckoutOrder(prisma, {
+      userId: simUser.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      source: "MINIAPP"
+    });
+    const realUser = await upsertTelegramUser(prisma, { telegramId: "64003", username: "real_p04" });
+    await acceptCurrentTerms(prisma, { userId: realUser.id, revisionId: v2.id, source: "BOT" });
+    const realOrder = await createCheckoutOrder(prisma, {
+      userId: realUser.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      source: "BOT"
+    });
+
+    const v3 = await publishTerms(prisma, {
+      adminId: "owner-1",
+      adminRole: "SUPER_ADMIN",
+      expectedRevisionId: v2.id,
+      text: `${v2.text}\nPublished v3 clause`,
+      reason: "Owner P04 post-order publish"
+    });
+    await acceptCurrentTerms(prisma, { userId: simUser.id, revisionId: v3.id, source: "MINIAPP" });
+    await expect(
+      simulateDevPaymentForOrder(prisma, { orderId: staleSimOrder.id, telegramId: simUser.telegramId })
+    ).rejects.toMatchObject({ code: "INVOICE_TERMS_OUTDATED" });
+
+    // Genuine payment delivery must still record for realUser without re-accepting v3 (held via live/claim policy when applicable)
+    const genuinePay = await verifyAndRecordSuccessfulPayment(prisma, {
+      telegramId: realUser.telegramId,
+      invoicePayload: realOrder.invoicePayload,
+      totalAmountXtr: realOrder.totalXtr,
+      currency: "XTR",
+      telegramPaymentChargeId: "tg_p04_genuine_post_publish"
+    });
+    expect(genuinePay.alreadyProcessed).toBe(false);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: realOrder.id } })).acceptedTermsVersion).toBe(
+      v2.version
+    );
+
+    // Tampered BusinessSetting vs archive fails closed for both seed and terms lookups
+    await prisma.businessSetting.update({ where: { id: "default" }, data: { termsText: "Tampered unarchived text" } });
+    await expect(getCurrentTerms(prisma)).rejects.toBeInstanceOf(TermsError);
+    await expect(seedDatabase(prisma)).rejects.toThrow(/Terms settings and archive mismatch/);
   });
 });

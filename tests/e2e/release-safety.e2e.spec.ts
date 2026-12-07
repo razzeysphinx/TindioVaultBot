@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { acceptFixtureTermsHttp } from "../helpers/accept-terms";
 import { randomUUID } from "node:crypto";
 
 async function login(page: Page, email: string, password: string) {
@@ -149,7 +150,7 @@ test("blocked Mini App users and unauthorized products are rejected with non-cac
   expect(signed.ok()).toBe(true);
   const { initData } = await signed.json() as { initData: string };
   const headers = { "X-Telegram-Init-Data": initData };
-  expect((await request.post("/api/miniapp/terms/accept", { headers })).ok()).toBe(true);
+  expect((await acceptFixtureTermsHttp(request, headers)).ok()).toBe(true);
 
   const unauthCheckout = await request.post("/api/miniapp/checkout", {
     headers,

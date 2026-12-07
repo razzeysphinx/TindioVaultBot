@@ -1,4 +1,5 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import { acceptFixtureTermsHttp } from "../helpers/accept-terms";
 
 type StorageState = Awaited<ReturnType<Awaited<ReturnType<Browser["newContext"]>>["storageState"]>>;
 
@@ -196,7 +197,7 @@ test("unconditional mock refund workflow updates order/refund DB state, guards p
   expect(devRes.ok()).toBe(true);
   const { initData } = (await devRes.json()) as { initData: string };
   const headers = { "X-Telegram-Init-Data": initData };
-  expect((await page.request.post("/api/miniapp/terms/accept", { headers })).ok()).toBe(true);
+  expect((await acceptFixtureTermsHttp(page.request, headers)).ok()).toBe(true);
   const catalogRes = await page.request.get("/api/miniapp/products?inStock=true", { headers });
   const { items } = (await catalogRes.json()) as { items: Array<{ id: string; sellingPriceXtr: number; stockUnlimited: boolean }> };
   const item = items.find((i) => i.stockUnlimited) ?? items[0]!;

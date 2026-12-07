@@ -1,6 +1,7 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
+import { acceptFixtureTermsHttp } from "../helpers/accept-terms";
 
 async function login(page: Page, email: string, password: string) {
   await page.goto("/admin/login");
@@ -59,7 +60,7 @@ test("operational APIs expose only intended fields for nonempty records and neve
   expect(dev.ok()).toBe(true);
   const { initData } = await dev.json() as { initData: string };
   const headers = { "X-Telegram-Init-Data": initData };
-  expect((await page.request.post("/api/miniapp/terms/accept", { headers })).ok()).toBe(true);
+  expect((await acceptFixtureTermsHttp(page.request, headers)).ok()).toBe(true);
   const catalog = await page.request.get("/api/miniapp/products?inStock=true", { headers });
   expect(catalog.ok()).toBe(true);
   const { items } = await catalog.json() as { items: Array<{id: string; sellingPriceXtr: number; stockUnlimited: boolean}> };

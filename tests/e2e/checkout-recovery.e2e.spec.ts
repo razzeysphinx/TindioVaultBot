@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { acceptFixtureTermsHttp } from "../helpers/accept-terms";
 
 test("same Telegram customer resumes one checkout across sessions; other customer cannot abandon", async ({
   request,
@@ -11,7 +12,7 @@ test("same Telegram customer resumes one checkout across sessions; other custome
     expect(r.ok()).toBe(true);
     const { initData } = (await r.json()) as { initData: string };
     const headers = { "X-Telegram-Init-Data": initData };
-    expect((await request.post("/api/miniapp/terms/accept", { headers })).ok()).toBe(true);
+    expect((await acceptFixtureTermsHttp(request, headers)).ok()).toBe(true);
     return { initData, headers };
   }
 
@@ -102,7 +103,7 @@ test("resumes pending checkout via dev simulation, captures responsive recovery 
   expect(devRes.ok()).toBe(true);
   const { initData } = (await devRes.json()) as { initData: string };
   const headers = { "X-Telegram-Init-Data": initData };
-  expect((await request.post("/api/miniapp/terms/accept", { headers })).ok()).toBe(true);
+  expect((await acceptFixtureTermsHttp(request, headers)).ok()).toBe(true);
 
   const catalog = await request.get("/api/miniapp/products?inStock=true", { headers });
   const { items } = (await catalog.json()) as {
@@ -185,7 +186,7 @@ test("resumes pending checkout via dev simulation, captures responsive recovery 
       });
       const heldInit = ((await heldDev.json()) as { initData: string }).initData;
       const heldHeaders = { "X-Telegram-Init-Data": heldInit };
-      expect((await request.post("/api/miniapp/terms/accept", { headers: heldHeaders })).ok()).toBe(true);
+      expect((await acceptFixtureTermsHttp(request, heldHeaders)).ok()).toBe(true);
 
       const heldCheckout = await request.post("/api/miniapp/checkout", {
         headers: heldHeaders,

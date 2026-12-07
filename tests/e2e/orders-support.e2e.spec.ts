@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { acceptFixtureTermsHttp } from "../helpers/accept-terms";
 
 const orderId = "phase06-fixture-order";
 const fixtureOrder = {
@@ -61,7 +62,7 @@ test("customer order data is minimized and another customer's order cannot be li
   };
   const owner = await auth("9900667701");
   const other = await auth("9900667702");
-  expect((await request.post("/api/miniapp/terms/accept", { headers: owner })).ok()).toBe(true);
+  expect((await acceptFixtureTermsHttp(request, owner)).ok()).toBe(true);
   const catalog = await request.get("/api/miniapp/products?inStock=true", { headers: owner });
   const { items } = await catalog.json();
   const item = items.find((p: { stockUnlimited: boolean }) => p.stockUnlimited) ?? items[0];
