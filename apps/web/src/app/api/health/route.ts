@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createSupplierAdapter, getEnv, isLivePaymentsEnabled } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { getAdminSessionFromRequest } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, getAdminSessionFromRequest } from "@/lib/server-auth";
 
 export async function GET(req: NextRequest) {
   const prisma = getPrisma();
@@ -13,11 +13,14 @@ export async function GET(req: NextRequest) {
 
     // Public liveness stays minimal — no upstream details, balances, or raw error info
     if (!adminSession) {
-      return NextResponse.json({
-        ok: true,
-        service: "tindiovault-web",
-        timestamp: new Date().toISOString()
-      });
+      return NextResponse.json(
+        {
+          ok: true,
+          service: "tindiovault-web",
+          timestamp: new Date().toISOString()
+        },
+        { headers: { "Cache-Control": "no-store" } }
+      );
     }
 
     const adapter = createSupplierAdapter();
@@ -56,11 +59,11 @@ export async function GET(req: NextRequest) {
           }
         : null,
       timestamp: new Date().toISOString()
-    });
+    }, { headers: NO_STORE_HEADERS });
   } catch {
     return NextResponse.json(
       { ok: false, service: "tindiovault-web", error: "Readiness check failed" },
-      { status: 503 }
+      { status: 503, headers: NO_STORE_HEADERS }
     );
   }
 }

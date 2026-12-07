@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { listPublicProducts } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { requireMiniAppUser } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, requireMiniAppUser } from "@/lib/server-auth";
 
 function boundedPositiveInt(raw: string | null, fallback: number, max: number): number {
   if (raw === null || !/^\d+$/.test(raw)) return fallback;
@@ -29,5 +29,5 @@ export async function GET(req: NextRequest) {
     pageSize: boundedPositiveInt(searchParams.get("pageSize"), 24, 50)
   });
 
-  return NextResponse.json({ ok: true, ...result });
+  return NextResponse.json({ ok: true, ...result }, { headers: NO_STORE_HEADERS });
 }

@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getPublicProduct } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { jsonError, requireMiniAppUser } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, jsonError, requireMiniAppUser } from "@/lib/server-auth";
 
 export async function GET(
   req: NextRequest,
@@ -15,5 +15,5 @@ export async function GET(
   if (!product) {
     return jsonError(404, "NOT_FOUND", "Product not found or lacks resale authorization");
   }
-  return NextResponse.json({ ok: true, product });
+  return NextResponse.json({ ok: true, product }, { headers: NO_STORE_HEADERS });
 }
