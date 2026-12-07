@@ -6,8 +6,12 @@
   - `70c1fcb2f2a6393aa92609e40ed0c77f79a6890e` (`70c1fcb`): API payload minimization, secret redaction, enum validation, permission-before-lookup ordering, streaming `readBoundedText`/`readBoundedJson` (`413`/`400`), early `dev-simulate` `403`, operator self-lockout / last-`SUPER_ADMIN` protection, cookie flags/`no-store`, and `tests/e2e/production-hardening.e2e.spec.ts`
   - `3aeb8ed75dccb6786390371780784c1c9f023592` (`3aeb8ed`): `pnpm` overrides (`postcss@8.5.34`, `@prisma/config>effect@3.22.1`, `@prisma/config>deepmerge-ts@8.0.0`), direct `zod@^4.6.6` migration, and `tests/unit/zod-v4-schemas.test.ts`
   - `207ad02ef959eb51a8dcfadf8066502bd37ddbc3` (`207ad02`): Consistent `Cache-Control: private, no-store` / `no-store` enforcement on `apps/web/src/app/api/health/route.ts`, `apps/web/src/app/api/miniapp/products/route.ts`, and `apps/web/src/app/api/miniapp/products/[id]/route.ts`
+  - `89900ce8c2d5ab59f4cd899e59c05c6560e8c157` (`89900ce`): Three-job P01 GitHub Actions CI enforcement & initial verification report
 - **Safety posture:** `ENABLE_LIVE_PAYMENTS=false`, `ENABLE_LIVE_SUPPLIER_PURCHASES=false`, `SUPPLIER_ADAPTER_MODE=mock`, `SUPPLIER_API_DOCS_VERIFIED=false`, `SUPPLIER_LIVE_CONTRACT_CONFIRMED=false`, `SUPPLIER_CATALOG_COMPLETE_CONFIRMED=false` (live commerce disabled and blocked).
-- **CI enforcement status:** GitHub Actions `.github/workflows/ci.yml` updated to trigger on `production/**` and require all 3 jobs (`verify`, `postgres-redis-worker`, `dependency-audit`); remote CI run URLs will be appended after pushing to `origin`.
+- **Verified CI Run ([Run 47758118028](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47758118028) on `89900ce`):**
+  - `verify` ([Job 146426017223](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47758118028/job/146426017223)) — **`success`** (`lint` 0, `typecheck` 5/5 Done, Vitest `5/5` files / `36/36` passed / `0` skipped in `4.18s`, `pnpm build` Done, Playwright `65/65` passed / `0` skipped in `2.5m`)
+  - `postgres-redis-worker` ([Job 146426017026](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47758118028/job/146426017026)) — **`success`** (`postgres:16` + `redis:7` service containers, `db:deploy` applied `0001_init` & `0002_stock_lara_phase2`, Vitest `bullmq-redis.integration.test.ts` `1/1` file / `2/2` passed / `0` skipped in `1.18s` with `TINDIOVAULT_REQUIRE_REDIS_TESTS=true`)
+  - `dependency-audit` ([Job 146426016771](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47758118028/job/146426016771)) — **`success`** (`pnpm audit --audit-level high`: `No known vulnerabilities found`)
 
 ---
 
@@ -120,7 +124,7 @@ All `apps/web/src/app/api/**` handlers now avoid unguarded `req.json()`/`req.tex
 
 ## 5. Readiness Decision, Blockers (P02–P09) & Rollback Plan
 
-- **P01 dependency & backend hardening scope:** **ACCEPTED (Local/Automated Scope; Pending Remote CI Verification)** — All P01 code, dependency remediations, `0`-vulnerability `pnpm audit` results, `103` automated tests (`36` + `2` + `65`), production negative auth checks, Docker builds, and `.next/static`/repo secret scans pass locally on `production/01-security-hardening`.
+- **P01 dependency & backend hardening scope:** **ACCEPTED (Code & Automated Security CI Scope)** — Verified locally after `207ad02` and remotely on GitHub Actions [Run 47758118028](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47758118028) (`verify`, `postgres-redis-worker`, and `dependency-audit` all `success`), with `0`-vulnerability `pnpm audit` results (`425` total / `164` prod deps), `103` automated tests (`36` + `2` + `65`, `0` skipped), production negative auth checks, Docker builds, and `.next/static`/repo secret scans.
 - **Hosted Staging Readiness:** **NOT APPROVED** — Blocked pending owner secret rotation, Origin/edge rate-limit hardening on trusted proxy ingress, GitHub branch protection across all 3 CI checks (`verify`, `postgres-redis-worker`, `dependency-audit`), isolated backup/restore drill, and real Telegram Android/iOS/Desktop WebView tests.
 - **Live Commerce / Supplier Purchases:** **BLOCKED (NOT AUTHORIZED)** — All live safety gates (`ENABLE_LIVE_PAYMENTS=false`, `ENABLE_LIVE_SUPPLIER_PURCHASES=false`, `SUPPLIER_ADAPTER_MODE=mock`, `SUPPLIER_API_DOCS_VERIFIED=false`, `SUPPLIER_LIVE_CONTRACT_CONFIRMED=false`, `SUPPLIER_CATALOG_COMPLETE_CONFIRMED=false`) remain disabled and MUST NOT be turned on until P02–P09 complete with explicit owner sign-off.
 - **P02–P09 Roadmap Blockers:**
