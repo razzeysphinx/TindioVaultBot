@@ -181,6 +181,7 @@ export interface SuccessfulPaymentInput {
   telegramPaymentChargeId: string;
   providerPaymentChargeId?: string;
   rawPayload?: unknown;
+  recoveredFromLedger?: boolean;
   dispatchFulfillment?: (orderId: string) => Promise<void>;
 }
 
@@ -285,15 +286,17 @@ export async function verifyAndRecordSuccessfulPayment(
       order.status === "EXPIRED" ||
       (order.expiresAt !== null && order.expiresAt.getTime() <= now.getTime());
     const missingClaim = liveMode && !order.preCheckoutApprovedAt;
-    const holdReason = late
-      ? "Payment received after invoice expiry or abandonment; operator review required"
-      : order.user.isBlocked
-        ? "Payment received for suspended customer; operator review required"
-        : missingClaim
-          ? "Payment received without a recorded pre-checkout approval; operator review required"
-          : liveMode && !liveReadyNow
-            ? "Payment settled while live purchase gate was disabled; operator review required"
-            : null;
+    const holdReason = input.recoveredFromLedger
+      ? "Payment recovered from Telegram ledger; operator review required"
+      : late
+        ? "Payment received after invoice expiry or abandonment; operator review required"
+        : order.user.isBlocked
+          ? "Payment received for suspended customer; operator review required"
+          : missingClaim
+            ? "Payment received without a recorded pre-checkout approval; operator review required"
+            : liveMode && !liveReadyNow
+              ? "Payment settled while live purchase gate was disabled; operator review required"
+              : null;
     const shouldHoldForReview = holdReason !== null;
     const nextStatus = shouldHoldForReview ? "PAID_VERIFIED" : "FULFILLMENT_QUEUED";
 
@@ -384,7 +387,7 @@ export async function verifyAndRecordSuccessfulPayment(
     }
 
     await recordAuditLog(tx, {
-      actorType: "BOT",
+      actorType: input.recoveredFromLedger ? "SYSTEM" : "BOT",
       actorId: order.userId,
       action: shouldHoldForReview ? "PAYMENT_VERIFIED_HELD_FOR_REVIEW" : "PAYMENT_VERIFIED_XTR",
       targetType: "Order",
@@ -392,7 +395,8 @@ export async function verifyAndRecordSuccessfulPayment(
       details: {
         orderNumber: order.orderNumber,
         amountXtr: input.totalAmountXtr,
-        telegramPaymentChargeId: input.telegramPaymentChargeId
+        telegramPaymentChargeId: input.telegramPaymentChargeId,
+        ...(input.recoveredFromLedger ? { recoveredFromLedger: true } : {})
       }
     });
 

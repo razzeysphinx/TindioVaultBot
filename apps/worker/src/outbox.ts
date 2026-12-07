@@ -15,9 +15,22 @@ export async function drainFulfillmentOutbox(): Promise<number> {
   for (const row of rows) {
     const order = await prisma.order.findUnique({
       where: { id: row.orderId },
-      select: { status: true, requiresManualReview: true }
+      select: {
+        status: true,
+        requiresManualReview: true,
+        refundRequests: {
+          where: { status: { in: ["PENDING", "PROCESSING", "APPROVED", "PROCESSED", "UNCERTAIN"] } },
+          select: { id: true },
+          take: 1
+        }
+      }
     });
-    if (!order || order.requiresManualReview || !["PAID_VERIFIED", "FULFILLMENT_QUEUED"].includes(order.status)) {
+    if (
+      !order ||
+      order.requiresManualReview ||
+      order.refundRequests.length > 0 ||
+      !["PAID_VERIFIED", "FULFILLMENT_QUEUED"].includes(order.status)
+    ) {
       await prisma.fulfillmentOutbox.update({
         where: { orderId: row.orderId },
         data: { dispatchedAt: new Date() }
@@ -62,7 +75,10 @@ export async function recoverStrandedPaidOrders(): Promise<number> {
         status: "FULFILLMENT_QUEUED",
         requiresManualReview: false,
         paidAt: { lt: staleCutoff },
-        supplierAttempts: { none: {} }
+        supplierAttempts: { none: {} },
+        refundRequests: {
+          none: { status: { in: ["PENDING", "PROCESSING", "APPROVED", "PROCESSED", "UNCERTAIN"] } }
+        }
       },
       select: { id: true },
       take: 25

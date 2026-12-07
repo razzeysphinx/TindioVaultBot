@@ -31,6 +31,7 @@ const envSchema = z
     NEXT_PUBLIC_MINIAPP_URL: z.string().url().default("http://localhost:3000/miniapp"),
 
     ENABLE_LIVE_PAYMENTS: booleanString,
+    ENABLE_TELEGRAM_LEDGER_READS: booleanString,
     ENABLE_LIVE_SUPPLIER_PURCHASES: booleanString,
     SUPPLIER_ADAPTER_MODE: z
       .enum(["mock", "http"], { error: "Expected 'mock' or 'http'" })

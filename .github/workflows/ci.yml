@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 25
     env:
       ENABLE_LIVE_PAYMENTS: "false"
+      ENABLE_TELEGRAM_LEDGER_READS: "false"
       ENABLE_LIVE_SUPPLIER_PURCHASES: "false"
       SUPPLIER_ADAPTER_MODE: "mock"
       SUPPLIER_API_DOCS_VERIFIED: "false"
@@ -74,6 +75,7 @@ jobs:
       REDIS_URL: redis://127.0.0.1:6379
       QUEUE_MODE: bullmq
       ENABLE_LIVE_PAYMENTS: "false"
+      ENABLE_TELEGRAM_LEDGER_READS: "false"
       ENABLE_LIVE_SUPPLIER_PURCHASES: "false"
       SUPPLIER_ADAPTER_MODE: "mock"
       SUPPLIER_API_DOCS_VERIFIED: "false"

@@ -337,12 +337,17 @@ model RefundRequest {
   refundedXtr         Int?
   telegramChargeId    String?
   idempotencyKey      String?      @unique
-  attemptCount        Int          @default(0)
-  externalRefundError String?
-  adminNote           String?
-  processedByAdminId  String?
-  processedAt         DateTime?
-  createdAt           DateTime     @default(now())
+  attemptCount           Int          @default(0)
+  externalRefundError    String?
+  adminNote              String?
+  processedByAdminId     String?
+  processedAt            DateTime?
+  preRefundOrderStatus   OrderStatus?
+  refundClaimedAt        DateTime?
+  externalConfirmedAt    DateTime?
+  externalEvidenceSource String?
+  reconciledByAdminId    String?
+  createdAt              DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
 
   @@index([status, createdAt])
@@ -416,8 +421,11 @@ model DuplicatePaymentReview {
   telegramId       String
   amountXtr        Int
   createdAt        DateTime  @default(now())
-  resolvedAt       DateTime?
-  resolutionNote   String?
+  resolvedAt             DateTime?
+  resolutionNote         String?
+  externalConfirmedAt    DateTime?
+  externalEvidenceSource String?
+  resolvedByAdminId      String?
 
   @@index([resolvedAt, createdAt])
 }

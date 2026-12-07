@@ -5,6 +5,7 @@ import { roundMoney } from "../pricing/pricing-engine.js";
 import { redactSecrets } from "../security/redact.js";
 import type { SupplierAdapter } from "../supplier/types.js";
 import { recordAuditLog } from "./audit.service.js";
+import { lockFinancialOrder } from "./financial-lock.js";
 
 export class PaymentNotVerifiedError extends Error {
   constructor(orderId: string) {
@@ -52,7 +53,11 @@ export async function processOrderFulfillment(
       user: true,
       items: { include: { product: true } },
       payments: { where: { status: "VERIFIED" } },
-      supplierAttempts: true
+      supplierAttempts: true,
+      refundRequests: {
+        where: { status: { in: ["PENDING", "PROCESSING", "APPROVED", "PROCESSED", "UNCERTAIN"] } },
+        select: { id: true }
+      }
     }
   });
 
@@ -78,12 +83,15 @@ export async function processOrderFulfillment(
     };
   }
 
-  if (preCheck.requiresManualReview) {
+  if (preCheck.requiresManualReview || preCheck.refundRequests.length > 0) {
     return {
       orderId,
       orderNumber: preCheck.orderNumber,
       status: "SKIPPED",
-      reason: "Order held for operator review"
+      reason:
+        preCheck.refundRequests.length > 0
+          ? "Order has an active or processed refund request"
+          : "Order held for operator review"
     };
   }
 
@@ -92,7 +100,10 @@ export async function processOrderFulfillment(
     where: {
       id: orderId,
       status: { in: ["PAID_VERIFIED", "FULFILLMENT_QUEUED"] },
-      requiresManualReview: false
+      requiresManualReview: false,
+      refundRequests: {
+        none: { status: { in: ["PENDING", "PROCESSING", "APPROVED", "PROCESSED", "UNCERTAIN"] } }
+      }
     },
     data: { status: "SUPPLIER_PROCESSING" }
   });
@@ -394,6 +405,26 @@ export async function processOrderFulfillment(
   const now = new Date();
 
   await prisma.$transaction(async (tx) => {
+    // Acquire customer -> order lock before touching product stock so workers share global lock order.
+    await lockFinancialOrder(tx, preCheck.id);
+
+    const cas = await tx.order.updateMany({
+      where: { id: preCheck.id, status: "SUPPLIER_PROCESSING" },
+      data: {
+        status: "FULFILLED",
+        supplierOrderId: supplierOrderIds.length ? supplierOrderIds.join(",") : null,
+        fulfilledAt: now,
+        requiresManualReview: false,
+        realizedRevenueUsd,
+        realizedSupplierCostUsd: roundMoney(realizedSupplierCostUsd, 4),
+        realizedRefundUsd: 0,
+        realizedProfitUsd
+      }
+    });
+    if (cas.count !== 1) {
+      throw new Error("Order changed concurrently while committing fulfillment");
+    }
+
     for (const s of attemptSuccessIds) {
       await tx.supplierOrderAttempt.update({
         where: { id: s.attemptId },
@@ -427,20 +458,6 @@ export async function processOrderFulfillment(
         keyVersion: encrypted.keyVersion,
         deliverySummary,
         deliveredAt: now
-      }
-    });
-
-    await tx.order.update({
-      where: { id: preCheck.id },
-      data: {
-        status: "FULFILLED",
-        supplierOrderId: supplierOrderIds.length ? supplierOrderIds.join(",") : null,
-        fulfilledAt: now,
-        requiresManualReview: false,
-        realizedRevenueUsd,
-        realizedSupplierCostUsd: roundMoney(realizedSupplierCostUsd, 4),
-        realizedRefundUsd: 0,
-        realizedProfitUsd
       }
     });
 
@@ -656,7 +673,16 @@ export async function reconcileOrderWithSupplier(
   }
 
   if (statusRes.status === "FAILED") {
-    await prisma.$transaction(async (tx) => {
+    const committed = await prisma.$transaction(async (tx) => {
+      const cas = await tx.order.updateMany({
+        where: { id: order.id, status: { in: ["UNCERTAIN", "SUPPLIER_PROCESSING"] } },
+        data: {
+          status: "FAILED",
+          requiresManualReview: true,
+          failureReason: statusRes.reason ?? "Reconciled as FAILED by supplier"
+        }
+      });
+      if (cas.count !== 1) return false;
       if (attempt) {
         await tx.supplierOrderAttempt.update({
           where: { id: attempt.id },
@@ -666,14 +692,6 @@ export async function reconcileOrderWithSupplier(
           }
         });
       }
-      await tx.order.update({
-        where: { id: order.id },
-        data: {
-          status: "FAILED",
-          requiresManualReview: true,
-          failureReason: statusRes.reason ?? "Reconciled as FAILED by supplier"
-        }
-      });
       await recordAuditLog(tx, {
         actorType: "SYSTEM",
         actorId: "reconciliation-job",
@@ -682,15 +700,18 @@ export async function reconcileOrderWithSupplier(
         targetId: order.id,
         details: { orderNumber: order.orderNumber, reason: statusRes.reason }
       });
+      return true;
     });
 
     return {
       orderId: order.id,
       orderNumber: order.orderNumber,
       previousStatus: order.status,
-      newStatus: "FAILED",
-      reconciled: true,
-      message: "Supplier confirmed order failed; eligible for safe refund"
+      newStatus: committed ? "FAILED" : order.status,
+      reconciled: committed,
+      message: committed
+        ? "Supplier confirmed order failed; eligible for safe refund"
+        : "Order changed concurrently; refresh before acting"
     };
   }
 
@@ -711,11 +732,11 @@ export async function getDecryptedDeliveryForCustomer(
   params: { orderId: string; userId: string; encryptionKey?: string }
 ) {
   const order = await prisma.order.findFirst({
-    where: { id: params.orderId, userId: params.userId },
+    where: { id: params.orderId, userId: params.userId, status: "FULFILLED" },
     include: { delivery: true }
   });
 
-  if (!order || !order.delivery) {
+  if (!order || order.status !== "FULFILLED" || !order.delivery) {
     return null;
   }
 
