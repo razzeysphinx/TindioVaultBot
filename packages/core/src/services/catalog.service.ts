@@ -2,7 +2,7 @@ import type { AdminRole, DeliveryMode, MarkupType, Prisma, PrismaClient } from "
 import { getEnv } from "../config/env.js";
 import { calculateSellingPriceXtr } from "../pricing/pricing-engine.js";
 import { assertPermission } from "../security/rbac.js";
-import { SupplierCatalogUnchangedError } from "../supplier/stock-lara-adapter.js";
+import { redactString } from "../security/redact.js";
 import type { SupplierAdapter } from "../supplier/types.js";
 import { recordAuditLog } from "./audit.service.js";
 import { hasStock } from "./inventory-policy.js";
@@ -213,7 +213,18 @@ export async function syncCatalogFromSupplier(
     }
   });
 
+  const fenceId = `catalog-sync-fence:${adapter.mode}`;
+
   try {
+    const fenceRow = await prisma.$queryRaw<Array<{ cursor: bigint }>>`
+      INSERT INTO "SupplierSyncCursor" ("id", "cursor", "updatedAt")
+      VALUES (${fenceId}, 1, NOW())
+      ON CONFLICT ("id") DO UPDATE
+      SET "cursor" = "SupplierSyncCursor"."cursor" + 1, "updatedAt" = NOW()
+      RETURNING "cursor"
+    `;
+    const syncEpoch = fenceRow[0]!.cursor;
+
     const [settings, supplierProducts, balance] = await Promise.all([
       prisma.businessSetting.findUnique({ where: { id: "default" } }),
       adapter.listProducts(),
@@ -231,6 +242,12 @@ export async function syncCatalogFromSupplier(
 
     // Validate complete payload before performing DB mutations
     if (adapter.mode === "http") {
+      if (supplierProducts.length === 0) {
+        throw new Error("Empty supplier snapshot requires operator review; existing catalog preserved");
+      }
+      if (!balance || balance.currency !== "USD" || !Number.isFinite(balance.availableBalanceUsd) || balance.availableBalanceUsd < 0) {
+        throw new Error("Supplier balance not verified; catalog sync withheld");
+      }
       if (env.SUPPLIER_CURRENCY !== "USD" || fxToUsd !== 1) {
         throw new Error("Live sync requires SUPPLIER_CURRENCY=USD and supplierFxToUsd=1");
       }
@@ -261,6 +278,15 @@ export async function syncCatalogFromSupplier(
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      const lockedFence = await tx.$queryRaw<Array<{ cursor: bigint }>>`
+        SELECT "cursor" FROM "SupplierSyncCursor"
+        WHERE "id" = ${fenceId}
+        FOR UPDATE
+      `;
+      if (!lockedFence[0] || lockedFence[0].cursor !== syncEpoch) {
+        throw new Error("Stale supplier catalog sync preempted by a newer sync");
+      }
+
       let productsCreated = 0;
       let productsUpdated = 0;
       const lowStockProducts: Array<{ id: string; sku: string; title: string; stock: number }> = [];
@@ -368,7 +394,13 @@ export async function syncCatalogFromSupplier(
 
           const deliveryChanged =
             existing.deliveryMode !== "UNKNOWN" && existing.deliveryMode !== nextDeliveryMode;
-          const marginTooLow = calc?.belowMinMarginWarning ?? false;
+          const grossAtCurrentPrice = existing.sellingPriceXtr * xtrRate;
+          const currentMarginPct = grossAtCurrentPrice > 0
+            ? ((grossAtCurrentPrice - sp.supplierCostDecimal * fxToUsd) / grossAtCurrentPrice) * 100
+            : -Infinity;
+          const marginTooLow =
+            calc?.belowMinMarginWarning ??
+            (adapter.mode === "http" && currentMarginPct < minMarginPct);
           const swingRequiresReview = Boolean(calc?.swingCapped && marginTooLow);
           const forceDisable =
             nextDeliveryMode === "UNKNOWN" ||
@@ -483,43 +515,8 @@ export async function syncCatalogFromSupplier(
 
     return result;
   } catch (err) {
-    if (err instanceof SupplierCatalogUnchangedError) {
-      const existingCount = await prisma.product.count({
-        where: { supplierSource: adapter.mode, supplierDeleted: false }
-      });
-      if (existingCount > 0) {
-        const [settings, balance] = await Promise.all([
-          prisma.businessSetting.findUnique({ where: { id: "default" } }),
-          adapter.getBalance().catch(() => null)
-        ]);
-        const availableBalanceUsd = balance ? balance.availableBalanceUsd : null;
-        const lowBalanceThreshold = Number(settings?.lowSupplierBalanceUsd ?? 50);
-        await prisma.supplierSyncLog.update({
-          where: { id: syncLog.id },
-          data: {
-            status: "SUCCEEDED",
-            productsSynced: existingCount,
-            productsCreated: 0,
-            productsUpdated: 0,
-            supplierBalanceUsd: availableBalanceUsd,
-            finishedAt: new Date()
-          }
-        });
-        return {
-          syncLogId: syncLog.id,
-          productsSynced: existingCount,
-          productsCreated: 0,
-          productsUpdated: 0,
-          stockAlertsTriggered: 0,
-          lowStockProducts: [],
-          supplierBalanceUsd: availableBalanceUsd,
-          lowSupplierBalanceAlert:
-            availableBalanceUsd !== null && availableBalanceUsd < lowBalanceThreshold
-        };
-      }
-    }
-
-    const message = err instanceof Error ? err.message : "Unknown catalog sync error";
+    const rawMessage = err instanceof Error ? err.message : "Unknown catalog sync error";
+    const message = redactString(rawMessage);
     await prisma.supplierSyncLog.update({
       where: { id: syncLog.id },
       data: {

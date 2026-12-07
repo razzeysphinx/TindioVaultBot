@@ -15,7 +15,7 @@ import { CircuitBreaker, TokenBucketRateLimiter } from "./resilience.js";
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_WEBHOOK_SKEW_SECONDS = 300;
 const money = z.number().finite().nonnegative();
-const identifier = z.string().min(1).max(128);
+const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-][A-Za-z0-9_.:-]*$/);
 
 const rawProduct = z
   .object({
@@ -35,6 +35,9 @@ const rawProduct = z
   })
   .refine((p) => typeof p.your_price === "number" || typeof p.store_price === "number", {
     message: "Supplier product requires your_price or store_price"
+  })
+  .refine((p) => !p.id || !p._id || p.id === p._id, {
+    message: "Supplier product identifier mismatch"
   });
 
 const productsResponse = z.object({
@@ -110,7 +113,7 @@ type Options = {
   acquireRateLimit?: DistributedAcquireFn;
 };
 
-type ResponseData = { status: number; body: unknown };
+type ResponseData = { status: number; body: unknown; etag?: string | null };
 
 const uncertain = (code: string): SupplierCreateOrderResult => ({
   outcome: "UNCERTAIN",
@@ -127,13 +130,29 @@ const rejected = (code: string): SupplierCreateOrderResult => ({
 async function readBoundedJson(response: Response): Promise<unknown> {
   const contentLength = response.headers?.get?.("content-length");
   if (contentLength && Number(contentLength) > MAX_RESPONSE_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
     throw new Error("Supplier response exceeds size limit");
   }
-  const text = await response.text();
-  if (Buffer.byteLength(text, "utf8") > MAX_RESPONSE_BYTES) {
-    throw new Error("Supplier response exceeds size limit");
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Supplier response body missing");
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      bytes += value.byteLength;
+      if (bytes > MAX_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error("Supplier response exceeds size limit");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
   }
-  return JSON.parse(text);
+  return JSON.parse(Buffer.concat(chunks, bytes).toString("utf8")) as unknown;
 }
 
 export class StockLaraAdapter implements SupplierAdapter {
@@ -142,13 +161,15 @@ export class StockLaraAdapter implements SupplierAdapter {
   private readonly circuit = new CircuitBreaker(5, 30_000);
   private lastProductsCache: SupplierProductDTO[] | null = null;
   private lastProductsEtag: string | null = null;
+  private catalogRead: Promise<SupplierProductDTO[]> | null = null;
 
   constructor(private readonly options: Options) {
     this.limiter = new TokenBucketRateLimiter(options.rateLimitRps);
   }
 
   supportsIdempotentCreate(): boolean {
-    return true;
+    // A client-sent header is not a server-side idempotency guarantee.
+    return false;
   }
 
   private assertRead(): void {
@@ -219,13 +240,7 @@ export class StockLaraAdapter implements SupplierAdapter {
     } catch {
       throw new Error("Supplier returned invalid JSON");
     }
-    if (method === "GET" && path === "/products") {
-      const etag = response.headers?.get?.("etag");
-      if (etag) {
-        this.lastProductsEtag = etag;
-      }
-    }
-    return { status: response.status, body: parsed };
+    return { status: response.status, body: parsed, etag: response.headers?.get?.("etag") ?? null };
   }
 
   private mapRawProduct(p: z.infer<typeof rawProduct>): SupplierProductDTO {
@@ -270,7 +285,7 @@ export class StockLaraAdapter implements SupplierAdapter {
     try {
       const r = await this.request("GET", "/products");
       if (r.status === 304) {
-        return { ok: true, message: "Product endpoint authenticated (304 Not Modified)" };
+        return { ok: false, message: "Unexpected 304 without conditional catalog request" };
       }
       if (r.status < 200 || r.status >= 300) {
         return { ok: false, message: `Product endpoint returned HTTP ${r.status}` };
@@ -284,29 +299,43 @@ export class StockLaraAdapter implements SupplierAdapter {
     }
   }
 
-  async listProducts(): Promise<SupplierProductDTO[]> {
+  private async readCatalogSnapshot(): Promise<SupplierProductDTO[]> {
     this.assertCurrency();
+    const cached = this.lastProductsCache;
+    const tag = cached ? this.lastProductsEtag : null;
     const r = await this.request(
       "GET",
       "/products",
       undefined,
-      this.lastProductsEtag ? { "If-None-Match": this.lastProductsEtag } : undefined
+      tag ? { "If-None-Match": tag } : undefined
     );
     if (r.status === 304) {
-      if (this.lastProductsCache) {
-        return this.lastProductsCache;
-      }
+      if (cached && tag) return cached.map((p) => ({ ...p }));
       throw new SupplierCatalogUnchangedError();
     }
-    if (r.status < 200 || r.status >= 300) {
-      throw new Error(`Supplier read failed (HTTP ${r.status})`);
-    }
-
+    // Only a full 200 is accepted; 206 or any unexpected 2xx is not a snapshot.
+    if (r.status !== 200) throw new Error(`Supplier read failed (HTTP ${r.status})`);
     const parsed = productsResponse.safeParse(r.body);
-    if (!parsed.success) {
-      throw new Error("Unexpected supplier product response");
+    if (!parsed.success) throw new Error("Unexpected supplier product response");
+    const raw = r.body as Record<string, unknown>;
+    if (
+      [
+        "pagination",
+        "paging",
+        "meta",
+        "next",
+        "next_page",
+        "next_cursor",
+        "has_more",
+        "page",
+        "limit",
+        "offset",
+        "total_pages"
+      ].some((key) => Object.hasOwn(raw, key)) ||
+      (Object.hasOwn(raw, "total") && raw.total !== parsed.data.products.length)
+    ) {
+      throw new Error("Supplier catalog completeness not verified");
     }
-
     const ids = new Set<string>();
     const mapped = parsed.data.products.map((p) => {
       const dto = this.mapRawProduct(p);
@@ -316,8 +345,20 @@ export class StockLaraAdapter implements SupplierAdapter {
       ids.add(dto.supplierProductId);
       return dto;
     });
-    this.lastProductsCache = mapped;
+    // Never associate an ETag from an invalid response or an authentication request.
+    this.lastProductsCache = mapped.map((p) => ({ ...p }));
+    this.lastProductsEtag = r.etag || null;
     return mapped;
+  }
+
+  async listProducts(): Promise<SupplierProductDTO[]> {
+    if (!this.catalogRead) {
+      this.catalogRead = this.readCatalogSnapshot().finally(() => {
+        this.catalogRead = null;
+      });
+    }
+    const products = await this.catalogRead;
+    return products.map((p) => ({ ...p }));
   }
 
   private async getSingleProduct(supplierProductId: string): Promise<SupplierProductDTO | null> {
@@ -329,18 +370,19 @@ export class StockLaraAdapter implements SupplierAdapter {
     if (r.status === 404) {
       return null;
     }
-    if (r.status < 200 || r.status >= 300) {
+    if (r.status !== 200) {
       throw new Error(`Supplier read failed (HTTP ${r.status})`);
     }
+    if (r.body && typeof r.body === "object" && "success" in r.body && r.body.success === false) {
+      throw new Error("Supplier rejected product request");
+    }
     const wrapped = singleProductResponse.safeParse(r.body);
-    if (wrapped.success) {
-      return this.mapRawProduct(wrapped.data.product);
-    }
     const direct = rawProduct.safeParse(r.body);
-    if (direct.success) {
-      return this.mapRawProduct(direct.data);
+    const product = wrapped.success ? wrapped.data.product : direct.success ? direct.data : null;
+    if (!product || (product.id ?? product._id) !== supplierProductId) {
+      throw new Error("Unexpected single product response or identifier mismatch");
     }
-    throw new Error("Unexpected single product response");
+    return this.mapRawProduct(product);
   }
 
   async getProductStock(supplierProductId: string) {

@@ -60,7 +60,11 @@ export function enableDistributedSupplierRateLimit(): void {
   const env = getEnv();
   const redis = getRedisConnection();
   setSupplierRateLimitAcquirer(() =>
-    acquireDistributedRateLimit(redis, "ratelimit:tindiovault:supplier", env.SUPPLIER_RATE_LIMIT_RPS)
+    acquireDistributedRateLimit(
+      redis,
+      "ratelimit:tindiovault:supplier",
+      Math.min(env.SUPPLIER_RATE_LIMIT_RPS, 0.45)
+    )
   );
 }
 

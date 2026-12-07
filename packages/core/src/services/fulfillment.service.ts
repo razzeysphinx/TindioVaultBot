@@ -135,6 +135,7 @@ export async function processOrderFulfillment(
       env.ENABLE_LIVE_SUPPLIER_PURCHASES &&
       env.SUPPLIER_API_DOCS_VERIFIED &&
       env.SUPPLIER_LIVE_CONTRACT_CONFIRMED &&
+      env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED &&
       env.SUPPLIER_CURRENCY === "USD" &&
       Boolean(settings?.liveSupplierPurchasesEnabled) &&
       Number(settings?.supplierFxToUsd ?? 1) === 1 &&
@@ -201,7 +202,10 @@ export async function processOrderFulfillment(
     // Allowable unit cost given retail XTR payout and configured minimum margin floor (no arbitrary +15%)
     const unitGrossUsd = roundMoney(item.unitPriceXtr * Number(preCheck.xtrUsdPayoutRate), 4);
     const maxCostForFloor = roundMoney(unitGrossUsd * (1 - minMarginPct / 100), 4);
-    const expectedMaxUnitCostUsd = Math.max(Number(item.unitSupplierCostUsd), maxCostForFloor);
+    const expectedMaxUnitCostUsd =
+      adapter.mode === "http"
+        ? Math.min(Number(item.unitSupplierCostUsd), maxCostForFloor)
+        : Math.max(Number(item.unitSupplierCostUsd), maxCostForFloor);
 
     const supplierRes = await adapter.createOrder({
       idempotencyKey: itemIdemKey,
@@ -515,7 +519,7 @@ export async function reconcileOrderWithSupplier(
     where: { id: orderId },
     include: {
       user: { select: { telegramId: true } },
-      items: true,
+      items: { include: { product: { select: { supplierSource: true } } } },
       supplierAttempts: { orderBy: { attemptNumber: "desc" } },
       delivery: true
     }
@@ -537,9 +541,57 @@ export async function reconcileOrderWithSupplier(
 
   const env = getEnv();
   const encryptionKey = options.encryptionKey ?? env.DELIVERY_ENCRYPTION_KEY;
-  const attempt =
-    order.supplierAttempts.find((a) => a.status === "IN_FLIGHT" || a.status === "UNCERTAIN") ??
-    order.supplierAttempts[0];
+  if (order.items.some((item) => item.product.supplierSource !== adapter.mode)) {
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { requiresManualReview: true }
+    });
+    return {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      previousStatus: order.status,
+      newStatus: order.status,
+      reconciled: false,
+      message: "Supplier adapter mode does not match product provenance; operator review required"
+    };
+  }
+  if (adapter.mode === "http" && order.items.length !== 1) {
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { requiresManualReview: true }
+    });
+    return {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      previousStatus: order.status,
+      newStatus: order.status,
+      reconciled: false,
+      message: "Multi-item live supplier reconciliation unsupported; operator review required"
+    };
+  }
+
+  const unresolvedAttempts = order.supplierAttempts.filter(
+    (a) => a.status === "IN_FLIGHT" || a.status === "UNCERTAIN"
+  );
+  const distinctUnresolvedRefs = new Set(
+    unresolvedAttempts.map((a) => a.supplierOrderId).filter((ref): ref is string => Boolean(ref))
+  );
+  if (distinctUnresolvedRefs.size > 1) {
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { requiresManualReview: true }
+    });
+    return {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      previousStatus: order.status,
+      newStatus: order.status,
+      reconciled: false,
+      message: "Multiple conflicting supplier references on unresolved attempts; operator review required"
+    };
+  }
+
+  const attempt = unresolvedAttempts[0] ?? order.supplierAttempts[0];
   const supplierRef = attempt?.supplierOrderId ?? order.supplierOrderId ?? undefined;
   const lookupIdem = attempt?.idempotencyKey ?? `${order.idempotencyKey}:${order.items[0]?.id ?? ""}`;
 
@@ -552,6 +604,31 @@ export async function reconcileOrderWithSupplier(
       reconciled: false,
       message: "No supplier reference recorded; operator manual portal review required"
     };
+  }
+  if (supplierRef) {
+    const duplicateOrderCount = await prisma.order.count({
+      where: {
+        id: { not: order.id },
+        OR: [
+          { supplierOrderId: supplierRef },
+          { supplierAttempts: { some: { supplierOrderId: supplierRef } } }
+        ]
+      }
+    });
+    if (duplicateOrderCount > 0) {
+      await prisma.order.update({
+        where: { id: order.id },
+        data: { requiresManualReview: true }
+      });
+      return {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        previousStatus: order.status,
+        newStatus: order.status,
+        reconciled: false,
+        message: "Duplicate supplier order reference across multiple orders; incident review required"
+      };
+    }
   }
 
   const statusRes = await adapter.getOrderStatus({
@@ -587,6 +664,7 @@ export async function reconcileOrderWithSupplier(
     const realizedProfitUsd = roundMoney(realizedRevenueUsd - realizedSupplierCostUsd, 4);
 
     const committed = await prisma.$transaction(async (tx) => {
+      await lockFinancialOrder(tx, order.id);
       const cas = await tx.order.updateMany({
         where: { id: order.id, status: { in: ["UNCERTAIN", "SUPPLIER_PROCESSING"] } },
         data: {
@@ -674,6 +752,7 @@ export async function reconcileOrderWithSupplier(
 
   if (statusRes.status === "FAILED") {
     const committed = await prisma.$transaction(async (tx) => {
+      await lockFinancialOrder(tx, order.id);
       const cas = await tx.order.updateMany({
         where: { id: order.id, status: { in: ["UNCERTAIN", "SUPPLIER_PROCESSING"] } },
         data: {
