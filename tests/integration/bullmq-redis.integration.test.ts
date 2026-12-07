@@ -1160,7 +1160,7 @@ describe.skipIf(!(pgReady && redisReady))(
             invoice_payload: o5.invoicePayload
           }
         };
-        const [recA, recB] = await Promise.all([
+        const recoveries = await Promise.allSettled([
           recoverCheckoutPayment(prisma, { ...p03Actor, orderId: o5.id, offset: 0 }, async () => ({
             transactions: [tx5],
             nextOffset: null
@@ -1170,7 +1170,16 @@ describe.skipIf(!(pgReady && redisReady))(
             nextOffset: null
           }))
         ]);
-        expect(recA.outcome === "RECORDED_FOR_REVIEW" || recB.outcome === "RECORDED_FOR_REVIEW").toBe(true);
+        const fulfilledRecoveries = recoveries.filter(
+          (r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof recoverCheckoutPayment>>> =>
+            r.status === "fulfilled"
+        );
+        expect(fulfilledRecoveries.length).toBeGreaterThanOrEqual(1);
+        expect(fulfilledRecoveries.every((r) => r.value.outcome === "RECORDED_FOR_REVIEW")).toBe(true);
+        expect(fulfilledRecoveries.reduce((sum, r) => sum + r.value.recorded, 0)).toBe(1);
+        for (const rej of recoveries.filter((r): r is PromiseRejectedResult => r.status === "rejected")) {
+          expect(String(rej.reason)).toMatch(/Order is no longer an unresolved unpaid checkout/);
+        }
         expect(await prisma.paymentTransaction.count({ where: { orderId: o5.id } })).toBe(1);
         expect(await prisma.fulfillmentOutbox.count({ where: { orderId: o5.id } })).toBe(0);
 
