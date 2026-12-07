@@ -9,7 +9,8 @@ export type CheckoutResponse = {
 export type InvoiceOutcome = "paid" | "cancelled" | "failed" | "pending" | "unknown";
 export type OrderPaymentStatus = {
   id: string; orderNumber: string; status: string; paidAt: string | null;
-  expiresAt: string | null; totalXtr: number;
+  expiresAt: string | null; totalXtr: number; paymentPending?: boolean;
+  requiresManualReview?: boolean;
 };
 
 export function reviewKey(review: CheckoutReview): string {

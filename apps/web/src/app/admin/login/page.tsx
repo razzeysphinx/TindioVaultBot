@@ -12,7 +12,12 @@ export default function AdminLoginPage() {
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
+  const [hydrated, setHydrated] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setHydrated(true);
+  }, []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -82,6 +87,7 @@ export default function AdminLoginPage() {
                   required
                   autoComplete="email"
                   placeholder="operator@domain.example"
+                  readOnly={!hydrated || submitting}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                 />
@@ -100,12 +106,13 @@ export default function AdminLoginPage() {
                   required
                   autoComplete="current-password"
                   placeholder="••••••••••••"
+                  readOnly={!hydrated || submitting}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                 />
               </div>
 
-              <Button type="submit" disabled={submitting} className="w-full">
+              <Button type="submit" disabled={submitting || !hydrated} className="w-full">
                 <Lock className="h-4 w-4" />
                 {submitting ? "Verifying Session..." : "Sign In to Console"}
               </Button>

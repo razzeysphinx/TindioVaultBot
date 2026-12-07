@@ -2,9 +2,11 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import {
   CheckoutValidationError,
+  abandonUnapprovedCheckout,
   createCheckoutOrder,
   getCart,
   getEnv,
+  getPendingCheckout,
   isLivePaymentsEnabled
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
@@ -14,14 +16,41 @@ const checkoutSchema = z.object({
   items: z
     .array(
       z.object({
-        productId: z.string().min(1),
+        productId: z.string().min(1).max(128),
         quantity: z.number().int().min(1).max(20)
       })
     )
+    .max(20)
     .optional(),
   idempotencyKey: z.string().min(8).max(120).optional(),
   expectedTotalXtr: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional()
 });
+
+export async function GET(req: NextRequest) {
+  const auth = await requireMiniAppUser(req);
+  if (auth.error) return auth.error;
+  return NextResponse.json(
+    { ok: true, pendingCheckout: await getPendingCheckout(getPrisma(), auth.user.id) },
+    { headers: NO_STORE_HEADERS }
+  );
+}
+
+export async function DELETE(req: NextRequest) {
+  const auth = await requireMiniAppUser(req);
+  if (auth.error) return auth.error;
+  const limited = await enforceRateLimit(`checkout-abandon:${auth.user.id}`, 10, 60_000);
+  if (limited) return limited;
+  const body = await readBoundedJson(req, 4096);
+  if (!body.ok) return body.error;
+  const parsed = z.object({ orderId: z.string().min(1).max(128) }).safeParse(body.data);
+  if (!parsed.success) return jsonError(400, "INVALID_ORDER", "Select an order");
+  const result = await abandonUnapprovedCheckout(getPrisma(), auth.user.id, parsed.data.orderId);
+  if (result === "NOT_FOUND") return jsonError(404, "NOT_FOUND", "Order not found");
+  if (result === "LOCKED") {
+    return jsonError(409, "PAYMENT_PENDING", "Cannot abandon this order. Check payment status or contact support.");
+  }
+  return NextResponse.json({ ok: true }, { headers: NO_STORE_HEADERS });
+}
 
 export async function POST(req: NextRequest) {
   const auth = await requireMiniAppUser(req);
@@ -61,6 +90,10 @@ export async function POST(req: NextRequest) {
       idempotencyKey: body.idempotencyKey,
       expectedTotalXtr: body.expectedTotalXtr
     });
+
+    if (order.preCheckoutApprovedAt) {
+      return jsonError(409, "PAYMENT_PENDING", "An approved payment is awaiting confirmation. Check My Orders or contact support.");
+    }
 
     if (order.status !== "AWAITING_PAYMENT" || (order.expiresAt && order.expiresAt.getTime() <= Date.now())) {
       return jsonError(409, "ORDER_NOT_PAYABLE", "This order can no longer be paid. Check My Orders before starting another purchase.");
@@ -140,7 +173,10 @@ export async function POST(req: NextRequest) {
     }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     if (err instanceof CheckoutValidationError) {
-      return jsonError(400, err.code, err.message);
+      const status = ["PENDING_CHECKOUT_EXISTS", "PAYMENT_PENDING", "CHECKOUT_REVIEW_REQUIRED", "IDEMPOTENCY_CONFLICT"].includes(err.code)
+        ? 409
+        : 400;
+      return jsonError(status, err.code, err.message);
     }
     return jsonError(400, "CHECKOUT_ERROR", "Unable to prepare checkout. Check My Orders before trying again.");
   }

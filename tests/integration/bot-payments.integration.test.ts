@@ -32,7 +32,7 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     await prisma.$executeRawUnsafe(`
       TRUNCATE TABLE
         "WorkerHeartbeat", "DuplicatePaymentReview", "DeliveryNotification",
-        "FulfillmentOutbox", "SupplierSyncCursor",
+        "FulfillmentOutbox", "SupplierSyncCursor", "CheckoutRequestAlias",
         "TicketMessage", "SupportTicket", "SupplierOrderAttempt", "SupplierSyncLog",
         "RefundRequest", "PaymentTransaction", "OrderDelivery", "OrderItem",
         "Order", "CartItem", "Product", "Category", "User", "AdminUser",
@@ -199,7 +199,7 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     expect(calls.at(-1)?.method).toBe("answerPreCheckoutQuery");
     expect(calls.at(-1)?.payload.ok).toBe(false);
 
-    // Valid pre_checkout_query must be approved
+    // Valid pre_checkout_query must be approved and durably persisted before returning ok:true
     await bot.handleUpdate({
       update_id: 11,
       pre_checkout_query: {
@@ -212,6 +212,9 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     });
     expect(calls.at(-1)?.method).toBe("answerPreCheckoutQuery");
     expect(calls.at(-1)?.payload.ok).toBe(true);
+    const claimedOrder = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(claimedOrder.preCheckoutQueryId).toBe("pre_ok_1");
+    expect(claimedOrder.preCheckoutApprovedAt).not.toBeNull();
 
     // Successful payment fulfills order and delivers encrypted key
     await bot.handleUpdate({
@@ -318,5 +321,162 @@ describe("grammY Bot commands and Stars payment handlers", () => {
       process.env = prevEnv;
       resetEnvCache();
     }
+  });
+
+  it("enforces query idempotency, blocks approved abandon, holds blocked customer payments without reveal, and withholds credentials on duplicate charge", async () => {
+    const { bot, calls } = createHarnessBot();
+    const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+    const buyer = await upsertTelegramUser(prisma, { telegramId: "88055", username: "p02_bot_buyer" });
+    const order = await createCheckoutOrder(prisma, {
+      userId: buyer.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      source: "BOT"
+    });
+
+    // Unapproved invoice abandon succeeds and prevents future pre-checkout approval
+    const unapprovedOrder = await createCheckoutOrder(prisma, {
+      userId: (await upsertTelegramUser(prisma, { telegramId: "88056", username: "p02_bot_abandon" })).id,
+      items: [{ productId: product.id, quantity: 1 }],
+      source: "BOT"
+    });
+    await bot.handleUpdate({
+      update_id: 300,
+      callback_query: {
+        id: "cb_abandon_ok",
+        from: { id: 88056, is_bot: false, first_name: "Abandoner" },
+        chat_instance: "chat_300",
+        data: `checkout_abandon:${unapprovedOrder.id}`,
+        message: { message_id: 300, date: 1, chat: { id: 88056, type: "private", first_name: "Abandoner" }, text: "Order" }
+      }
+    });
+    expect(String(calls.at(-1)?.payload.text)).toContain("Unpaid invoice abandoned");
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: unapprovedOrder.id } })).status).toBe("EXPIRED");
+
+    // Claim q.id = "q_first" -> same q.id replays ok:true, second q.id fails ok:false
+    await bot.handleUpdate({
+      update_id: 301,
+      pre_checkout_query: {
+        id: "q_first",
+        from: { id: 88055, is_bot: false, first_name: "Buyer" },
+        currency: "XTR",
+        total_amount: order.totalXtr,
+        invoice_payload: order.invoicePayload
+      }
+    });
+    expect(calls.at(-1)?.payload.ok).toBe(true);
+
+    await bot.handleUpdate({
+      update_id: 302,
+      pre_checkout_query: {
+        id: "q_first",
+        from: { id: 88055, is_bot: false, first_name: "Buyer" },
+        currency: "XTR",
+        total_amount: order.totalXtr,
+        invoice_payload: order.invoicePayload
+      }
+    });
+    expect(calls.at(-1)?.payload.ok).toBe(true);
+
+    await bot.handleUpdate({
+      update_id: 303,
+      pre_checkout_query: {
+        id: "q_second_diff",
+        from: { id: 88055, is_bot: false, first_name: "Buyer" },
+        currency: "XTR",
+        total_amount: order.totalXtr,
+        invoice_payload: order.invoicePayload
+      }
+    });
+    expect(calls.at(-1)?.payload.ok).toBe(false);
+
+    // Approved invoice cannot be abandoned via callback
+    await bot.handleUpdate({
+      update_id: 304,
+      callback_query: {
+        id: "cb_abandon_locked",
+        from: { id: 88055, is_bot: false, first_name: "Buyer" },
+        chat_instance: "chat_304",
+        data: `checkout_abandon:${order.id}`,
+        message: { message_id: 304, date: 1, chat: { id: 88055, type: "private", first_name: "Buyer" }, text: "Order" }
+      }
+    });
+    expect(String(calls.at(-1)?.payload.text)).toContain("cannot be abandoned");
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe("AWAITING_PAYMENT");
+
+    // Settle via successful_payment then test distinct duplicate charge (no second delivery reveal)
+    const msgCountBeforeDup = calls.length;
+    await bot.handleUpdate({
+      update_id: 305,
+      message: {
+        message_id: 305,
+        date: Math.floor(Date.now() / 1000),
+        chat: { id: 88055, type: "private", first_name: "Buyer" },
+        from: { id: 88055, is_bot: false, first_name: "Buyer" },
+        successful_payment: {
+          currency: "XTR",
+          total_amount: order.totalXtr,
+          invoice_payload: order.invoicePayload,
+          telegram_payment_charge_id: "tg_bot_first_charge",
+          provider_payment_charge_id: "prov_1"
+        }
+      }
+    });
+    const afterFirstCount = calls.length;
+    expect(calls.slice(msgCountBeforeDup).some((c) => c.payload.protect_content === true)).toBe(true);
+
+    await bot.handleUpdate({
+      update_id: 306,
+      message: {
+        message_id: 306,
+        date: Math.floor(Date.now() / 1000),
+        chat: { id: 88055, type: "private", first_name: "Buyer" },
+        from: { id: 88055, is_bot: false, first_name: "Buyer" },
+        successful_payment: {
+          currency: "XTR",
+          total_amount: order.totalXtr,
+          invoice_payload: order.invoicePayload,
+          telegram_payment_charge_id: "tg_bot_distinct_dup_charge",
+          provider_payment_charge_id: "prov_2"
+        }
+      }
+    });
+    const dupCalls = calls.slice(afterFirstCount);
+    expect(dupCalls.some((c) => c.payload.protect_content === true)).toBe(false);
+    expect(dupCalls.some((c) => String(c.payload.text).includes("Payment Review Needed"))).toBe(true);
+    expect(await prisma.duplicatePaymentReview.count({ where: { orderId: order.id } })).toBe(1);
+
+    // Blocked customer with genuine successful_payment records payment as HELD and never reveals delivery
+    const blockedBuyer = await upsertTelegramUser(prisma, { telegramId: "88057", username: "p02_blocked_buyer" });
+    const blockedOrder = await createCheckoutOrder(prisma, {
+      userId: blockedBuyer.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      source: "BOT"
+    });
+    await prisma.user.update({ where: { id: blockedBuyer.id }, data: { isBlocked: true, blockReason: "Held account" } });
+    const beforeBlockedCount = calls.length;
+    await bot.handleUpdate({
+      update_id: 307,
+      message: {
+        message_id: 307,
+        date: Math.floor(Date.now() / 1000),
+        chat: { id: 88057, type: "private", first_name: "Blocked" },
+        from: { id: 88057, is_bot: false, first_name: "Blocked" },
+        successful_payment: {
+          currency: "XTR",
+          total_amount: blockedOrder.totalXtr,
+          invoice_payload: blockedOrder.invoicePayload,
+          telegram_payment_charge_id: "tg_bot_blocked_buyer_charge",
+          provider_payment_charge_id: "prov_3"
+        }
+      }
+    });
+    const blockedCalls = calls.slice(beforeBlockedCount);
+    expect(blockedCalls.some((c) => c.payload.protect_content === true)).toBe(false);
+    expect(blockedCalls.some((c) => String(c.payload.text).includes("Under Review"))).toBe(true);
+    const savedBlockedOrder = await prisma.order.findUniqueOrThrow({ where: { id: blockedOrder.id } });
+    expect(savedBlockedOrder.status).toBe("PAID_VERIFIED");
+    expect(savedBlockedOrder.requiresManualReview).toBe(true);
+    expect(await prisma.paymentTransaction.count({ where: { orderId: blockedOrder.id, status: "VERIFIED" } })).toBe(1);
+    expect(await prisma.fulfillmentOutbox.count({ where: { orderId: blockedOrder.id } })).toBe(0);
   });
 });

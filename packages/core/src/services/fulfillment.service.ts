@@ -78,11 +78,21 @@ export async function processOrderFulfillment(
     };
   }
 
+  if (preCheck.requiresManualReview) {
+    return {
+      orderId,
+      orderNumber: preCheck.orderNumber,
+      status: "SKIPPED",
+      reason: "Order held for operator review"
+    };
+  }
+
   // Atomic state claim prevents concurrent duplicate worker processing
   const claimed = await prisma.order.updateMany({
     where: {
       id: orderId,
-      status: { in: ["PAID_VERIFIED", "FULFILLMENT_QUEUED"] }
+      status: { in: ["PAID_VERIFIED", "FULFILLMENT_QUEUED"] },
+      requiresManualReview: false
     },
     data: { status: "SUPPLIER_PROCESSING" }
   });

@@ -1,5 +1,6 @@
 import { Bot, InlineKeyboard, type Context } from "grammy";
 import {
+  abandonUnapprovedCheckout,
   acceptUserTerms,
   createCheckoutOrder,
   createSupportTicket,
@@ -67,6 +68,26 @@ function buildWelcomeText(brand: string): string {
 function safeSearchCallback(query: string, page: number): string | null {
   const data = `find:${page}:${query}`;
   return Buffer.byteLength(data, "utf8") <= 64 ? data : null;
+}
+
+function extractClickedCallbackExpectedXtr(ctx: Context): number | undefined {
+  const data = ctx.callbackQuery?.data;
+  const msg = ctx.callbackQuery?.message;
+  if (!data || !msg || !("reply_markup" in msg) || !msg.reply_markup?.inline_keyboard) {
+    return undefined;
+  }
+  for (const row of msg.reply_markup.inline_keyboard) {
+    for (const btn of row) {
+      if ("callback_data" in btn && btn.callback_data === data) {
+        const m = btn.text.match(/(\d+)\s*XTR\)/i);
+        if (m) {
+          const parsed = Number(m[1]);
+          return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 async function editOrReply(
@@ -452,7 +473,7 @@ export function createTelegramBot(options?: {
       return;
     }
 
-    await startBotCheckout(ctx, prisma, user.id, productId, qty);
+    await startBotCheckout(ctx, prisma, user.id, productId, qty, extractClickedCallbackExpectedXtr(ctx));
   });
 
   bot.callbackQuery(/^terms:accept_buy:([^:]+):(\d+)$/, async (ctx) => {
@@ -461,7 +482,7 @@ export function createTelegramBot(options?: {
     const user = await ensureCustomer(prisma, ctx);
     if (!user) return;
     await acceptUserTerms(prisma, user.id);
-    await startBotCheckout(ctx, prisma, user.id, ctx.match[1]!, Number(ctx.match[2]!));
+    await startBotCheckout(ctx, prisma, user.id, ctx.match[1]!, Number(ctx.match[2]!), extractClickedCallbackExpectedXtr(ctx));
   });
 
   bot.callbackQuery(/^devpay:([^:]+)$/, async (ctx) => {
@@ -508,12 +529,25 @@ export function createTelegramBot(options?: {
   // 5. Telegram Stars (XTR) Pre-Checkout & Successful Payment
   bot.on("pre_checkout_query", async (ctx) => {
     const q = ctx.preCheckoutQuery;
-    const validation = await validatePreCheckout(prisma, {
-      telegramId: String(q.from.id),
-      invoicePayload: q.invoice_payload,
-      totalAmountXtr: q.total_amount,
-      currency: q.currency
-    });
+    let validation: Awaited<ReturnType<typeof validatePreCheckout>>;
+    try {
+      validation = await validatePreCheckout(prisma, {
+        telegramId: String(q.from.id),
+        invoicePayload: q.invoice_payload,
+        totalAmountXtr: q.total_amount,
+        currency: q.currency,
+        preCheckoutQueryId: q.id
+      });
+    } catch (err) {
+      console.error(
+        "Pre-checkout validation error:",
+        redactString(err instanceof Error ? err.message : String(err))
+      );
+      await ctx.answerPreCheckoutQuery(false, {
+        error_message: "Unable to validate checkout right now. Please try again later."
+      });
+      return;
+    }
 
     if (!validation.ok) {
       await ctx.answerPreCheckoutQuery(false, {
@@ -526,13 +560,12 @@ export function createTelegramBot(options?: {
   });
 
   bot.on("message:successful_payment", async (ctx) => {
-    if (!isPrivateChat(ctx)) return;
+    if (!isPrivateChat(ctx) || !ctx.from) return;
     const sp = ctx.message.successful_payment;
-    const user = await ensureCustomer(prisma, ctx);
-    if (!user) return;
+    const telegramId = String(ctx.from.id);
 
     const paymentRes = await verifyAndRecordSuccessfulPayment(prisma, {
-      telegramId: user.telegramId,
+      telegramId,
       invoicePayload: sp.invoice_payload,
       totalAmountXtr: sp.total_amount,
       currency: sp.currency,
@@ -544,7 +577,10 @@ export function createTelegramBot(options?: {
 
     const order = await prisma.order.findUnique({
       where: { id: paymentRes.orderId },
-      include: { delivery: true }
+      include: {
+        user: { select: { id: true, telegramId: true, isBlocked: true } },
+        delivery: true
+      }
     });
 
     await notifyAdminChats(
@@ -552,13 +588,39 @@ export function createTelegramBot(options?: {
       `💳 <b>Stars Payment ${paymentRes.duplicateChargeFlagged ? "Duplicate Review" : "Verified"}</b>\nOrder: <code>${escapeHtml(paymentRes.orderNumber)}</code>\nAmount: ⭐ ${sp.total_amount} XTR\nStatus: <code>${escapeHtml(order?.status ?? "QUEUED")}</code>`
     );
 
-    if (order?.status === "FULFILLED" && order.delivery) {
+    if (paymentRes.duplicateChargeFlagged) {
+      await ctx.reply(
+        `ℹ️ <b>Payment Review Needed</b>\nOrder: <code>${escapeHtml(paymentRes.orderNumber)}</code>\nA payment event for this order is queued for operator review. No duplicate fulfillment was created; contact /support if you need help.`,
+        {
+          parse_mode: "HTML",
+          reply_markup: new InlineKeyboard().text("🧾 View Order", `order:${paymentRes.orderId}`)
+        }
+      );
+      return;
+    }
+
+    if (!order || order.user.telegramId !== telegramId) {
+      return;
+    }
+
+    if (order.requiresManualReview || order.status === "PAID_VERIFIED" || order.user.isBlocked) {
+      await ctx.reply(
+        `✅ <b>Payment Recorded — Under Review</b>\nOrder: <code>${escapeHtml(order.orderNumber)}</code>\nPaid: ⭐ ${sp.total_amount} XTR\nYour payment was recorded and held for operator review. Do not pay again; contact /support if needed.`,
+        {
+          parse_mode: "HTML",
+          reply_markup: new InlineKeyboard().text("🧾 View Order", `order:${order.id}`)
+        }
+      );
+      return;
+    }
+
+    if (order.status === "FULFILLED" && order.delivery) {
       await ctx.reply(
         `✅ <b>Payment Verified & Delivered</b>\nOrder: <code>${escapeHtml(order.orderNumber)}</code>\nPaid: ⭐ ${sp.total_amount} XTR`,
         { parse_mode: "HTML" }
       );
-      await renderDeliveredCredentials(ctx, prisma, order.id, user.id);
-    } else if (order?.status === "SUPPLIER_PROCESSING") {
+      await renderDeliveredCredentials(ctx, prisma, order.id, order.userId);
+    } else if (order.status === "SUPPLIER_PROCESSING") {
       await ctx.reply(
         `⏳ <b>Payment Verified — Manual Processing</b>\nOrder: <code>${escapeHtml(order.orderNumber)}</code>\nYour order is queued with our supplier. You will be notified here when delivery is ready.`,
         {
@@ -568,7 +630,7 @@ export function createTelegramBot(options?: {
       );
     } else {
       await ctx.reply(
-        `✅ <b>Payment Verified</b>\nOrder: <code>${escapeHtml(paymentRes.orderNumber)}</code>\nCurrent status: <code>${escapeHtml(order?.status ?? "FULFILLMENT_QUEUED")}</code>`,
+        `✅ <b>Payment Verified</b>\nOrder: <code>${escapeHtml(paymentRes.orderNumber)}</code>\nCurrent status: <code>${escapeHtml(order.status)}</code>`,
         {
           parse_mode: "HTML",
           reply_markup: new InlineKeyboard().text("🧾 View Order", `order:${paymentRes.orderId}`)
@@ -618,7 +680,28 @@ export function createTelegramBot(options?: {
       return;
     }
 
+    const nowMs = Date.now();
+    const isUnapprovedAwaiting =
+      order.status === "AWAITING_PAYMENT" &&
+      !order.preCheckoutApprovedAt &&
+      (!order.expiresAt || order.expiresAt.getTime() > nowMs);
+    const isApprovedWaiting =
+      order.status === "AWAITING_PAYMENT" && Boolean(order.preCheckoutApprovedAt);
+
     const kb = new InlineKeyboard();
+    if (isUnapprovedAwaiting) {
+      if (order.items.length === 1) {
+        const first = order.items[0]!;
+        const resumeCb = `buy:${first.productId}:${first.quantity}`;
+        if (Buffer.byteLength(resumeCb, "utf8") <= 64) {
+          kb.text(`💳 Resume Checkout (⭐${order.totalXtr} XTR)`, resumeCb).row();
+        }
+      }
+      const abandonCb = `checkout_abandon:${order.id}`;
+      if (Buffer.byteLength(abandonCb, "utf8") <= 64) {
+        kb.text("🗑 Abandon unpaid invoice", abandonCb).row();
+      }
+    }
     if (order.delivery) {
       kb.text("🔐 Reveal Delivery Credentials", `deliver:${order.id}`).row();
     }
@@ -641,14 +724,34 @@ export function createTelegramBot(options?: {
       `<b>Status:</b> <code>${escapeHtml(order.status)}</code>`,
       `<b>Total:</b> ⭐ ${order.totalXtr} XTR`,
       `<b>Created:</b> ${order.createdAt.toISOString().slice(0, 16).replace("T", " ")} UTC`,
+      isApprovedWaiting
+        ? "\n⏳ <b>Payment approval is awaiting confirmation. Do not pay again.</b>"
+        : isUnapprovedAwaiting && order.items.length > 1
+          ? "\nℹ️ Open the Mini App to resume this multi-item checkout, or abandon the unpaid invoice below."
+          : "",
       "",
       itemsList,
-      order.failureReason ? `\n<b>Note:</b> ${escapeHtml(order.failureReason)}` : ""
+      order.failureReason ? `\n<b>Note:</b> ${escapeHtml(redactString(order.failureReason))}` : ""
     ]
       .filter(Boolean)
       .join("\n");
 
     await editOrReply(ctx, text, kb);
+  });
+
+  bot.callbackQuery(/^checkout_abandon:([^:]+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) return;
+    const user = await ensureCustomer(prisma, ctx);
+    if (!user) return;
+    const result = await abandonUnapprovedCheckout(prisma, user.id, ctx.match[1]!);
+    await editOrReply(
+      ctx,
+      result === "ABANDONED"
+        ? "Unpaid invoice abandoned. No refund or payment was claimed."
+        : "This invoice cannot be abandoned. Check My Orders or contact support.",
+      new InlineKeyboard().text("🧾 My Orders", "orders:1").text("📦 Products", "cat:all:1")
+    );
   });
 
   bot.callbackQuery(/^deliver:([^:]+)$/, async (ctx) => {
@@ -849,15 +952,33 @@ export function createTelegramBot(options?: {
     db: PrismaClient,
     userId: string,
     productId: string,
-    quantity: number
+    quantity: number,
+    expectedTotalXtr?: number
   ) {
     const runtimeEnv = getEnv();
     try {
+      const rawCallbackId = ctx.callbackQuery?.id;
+      const idempotencyKey = rawCallbackId ? `bot-${rawCallbackId}`.slice(0, 120) : undefined;
       const order = await createCheckoutOrder(db, {
         userId,
         items: [{ productId, quantity }],
-        source: "BOT"
+        source: "BOT",
+        idempotencyKey,
+        expectedTotalXtr
       });
+      if (
+        order.status !== "AWAITING_PAYMENT" ||
+        order.preCheckoutApprovedAt ||
+        !order.expiresAt ||
+        order.expiresAt.getTime() <= Date.now()
+      ) {
+        await editOrReply(
+          ctx,
+          "This order cannot be paid again. Check your order status or contact support.",
+          new InlineKeyboard().text("View order", `order:${order.id}`)
+        );
+        return;
+      }
       const livePayments = await isLivePaymentsEnabled(db);
 
       if (!livePayments) {
@@ -895,8 +1016,8 @@ export function createTelegramBot(options?: {
     } catch (err) {
       await editOrReply(
         ctx,
-        `⚠️ Checkout failed: ${escapeHtml(err instanceof Error ? err.message : "Unable to start checkout")}`,
-        new InlineKeyboard().text("📦 Products", "cat:all:1")
+        `⚠️ Checkout failed: ${escapeHtml(redactString(err instanceof Error ? err.message : "Unable to start checkout"))}`,
+        new InlineKeyboard().text("🧾 My Orders", "orders:1").text("📦 Products", "cat:all:1")
       );
     }
   }

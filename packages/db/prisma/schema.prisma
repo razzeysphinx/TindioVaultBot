@@ -246,6 +246,8 @@ model Order {
   idempotencyKey           String      @unique
   acceptedTermsVersion     String?
   expiresAt                DateTime?
+  preCheckoutQueryId       String?     @unique
+  preCheckoutApprovedAt    DateTime?
   supplierOrderId          String?
   failureReason            String?
   requiresManualReview     Boolean     @default(false)
@@ -265,8 +267,10 @@ model Order {
   refundRequests           RefundRequest[]
   supplierAttempts         SupplierOrderAttempt[]
   supportTickets           SupportTicket[]
+  checkoutRequestAliases   CheckoutRequestAlias[]
 
   @@index([userId, createdAt])
+  @@index([userId, status, expiresAt])
   @@index([status, requiresManualReview])
 }
 
@@ -510,4 +514,14 @@ model BusinessReport {
   createdAt            DateTime         @default(now())
 
   @@index([periodType, createdAt])
+}
+
+model CheckoutRequestAlias {
+  key          String      @id
+  orderId      String
+  order        Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  source       OrderSource
+  createdAt    DateTime    @default(now())
+
+  @@index([orderId])
 }

@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   getCart,
   getEnv,
+  getPendingCheckout,
   isLivePaymentsEnabled,
   listPublicCategories,
   listPublicProducts
@@ -16,13 +17,14 @@ export async function GET(req: NextRequest) {
   const prisma = getPrisma();
   const env = getEnv();
 
-  const [settings, categories, featured, catalog, cart, livePaymentsEnabled] = await Promise.all([
+  const [settings, categories, featured, catalog, cart, livePaymentsEnabled, pendingCheckout] = await Promise.all([
     prisma.businessSetting.findUnique({ where: { id: "default" } }),
     listPublicCategories(prisma),
     listPublicProducts(prisma, { featuredOnly: true, pageSize: 6 }),
     listPublicProducts(prisma, { pageSize: 24 }),
     getCart(prisma, auth.user.id),
-    isLivePaymentsEnabled(prisma)
+    isLivePaymentsEnabled(prisma),
+    getPendingCheckout(prisma, auth.user.id)
   ]);
 
   const termsAcceptedCurrent =
@@ -58,6 +60,7 @@ export async function GET(req: NextRequest) {
     categories,
     featuredProducts: featured.items,
     products: catalog.items,
-    cart
+    cart,
+    pendingCheckout
   }, { headers: NO_STORE_HEADERS });
 }

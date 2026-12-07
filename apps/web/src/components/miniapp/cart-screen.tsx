@@ -5,8 +5,8 @@ import { Button } from "@/components/ui/button";
 import { formatXtr } from "@/lib/utils";
 import type { MiniAppBootstrap, MiniAppCart } from "./types";
 
-export function CartScreen({ cart, bootstrap, busy, checkoutHeld, onQuantity, onAccept, onCheckout, onBrowse, onRefresh }: {
-  cart: MiniAppCart; bootstrap: MiniAppBootstrap; busy: boolean; checkoutHeld: boolean;
+export function CartScreen({ cart, bootstrap, busy, checkoutHeld, hasPendingCheckout = false, onQuantity, onAccept, onCheckout, onBrowse, onRefresh }: {
+  cart: MiniAppCart; bootstrap: MiniAppBootstrap; busy: boolean; checkoutHeld: boolean; hasPendingCheckout?: boolean;
   onQuantity: (productId: string, quantity: number) => void;
   onAccept: () => void; onCheckout: () => void; onBrowse: () => void; onRefresh: () => void;
 }) {
@@ -69,8 +69,8 @@ export function CartScreen({ cart, bootstrap, busy, checkoutHeld, onQuantity, on
             </div>}
             {!canCheckout && <p role="status" className="text-sm text-ink-secondary">Checkout is currently paused. No payment is requested.</p>}
             {bootstrap.flags.canDevSimulatePayment && <p className="text-xs text-stars">Development preview — no real payment.</p>}
-            {checkoutHeld && <p role="status" className="text-sm text-stars">Check the outstanding checkout before starting another order.</p>}
-            <Button className="w-full" size="lg" disabled={busy || checkoutHeld || !accepted || unavailable || singleInvalid || !canCheckout || cart.totalXtr < 1} onClick={onCheckout}>
+            {(checkoutHeld || hasPendingCheckout) && <p role="status" className="text-sm text-stars">Check the outstanding checkout before starting another order.</p>}
+            <Button className="w-full" size="lg" disabled={busy || checkoutHeld || hasPendingCheckout || !accepted || unavailable || singleInvalid || !canCheckout || cart.totalXtr < 1} onClick={onCheckout}>
               <Star aria-hidden="true" className="h-4 w-4" /> Checkout ({formatXtr(cart.totalXtr)})
             </Button>
           </section>

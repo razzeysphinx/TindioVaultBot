@@ -26,11 +26,13 @@ import { CartScreen } from "./cart-screen";
 import { OrderScreen } from "./order-screen";
 import { SupportScreen } from "./support-screen";
 import { DeliveryDialog, type RevealedDelivery } from "./delivery-dialog";
+import { PendingCheckoutCard } from "./pending-checkout";
 import { makeCheckoutKey, openTelegramInvoice, reviewKey, type CheckoutReview, type CheckoutResponse, type OrderPaymentStatus } from "./checkout-flow";
 import type {
   MiniAppCart,
   MiniAppOrder,
-  MiniAppProduct
+  MiniAppProduct,
+  PendingCheckout
 } from "./types";
 
 declare global {
@@ -56,6 +58,7 @@ export function MiniAppShell() {
   const { loading, error, retryConnection, refreshError, refreshCore, apiFetch,
     bootstrap, setBootstrap, cart, setCart,
     orders, ordersStatus, refreshOrders, tickets, ticketsStatus, refreshTickets, loadAllData } = useMiniAppData(tab, showProfileModal);
+  const pendingCheckout = bootstrap?.pendingCheckout ?? null;
 
   // Catalog filters
   const [catalogFilters, setCatalogFilters] = React.useState<CatalogFilters>({ ...DEFAULT_CATALOG_FILTERS });
@@ -161,9 +164,20 @@ export function MiniAppShell() {
     try {
       const { order: current } = await apiFetch<{ order: OrderPaymentStatus }>(`/api/miniapp/orders/${encodeURIComponent(order.id)}/status`);
       if (current.paidAt) {
-        setPaymentNotice(`Payment verified for ${current.orderNumber}. Check your order for delivery updates.`);
+        const heldReviewStatus =
+          Boolean(current.requiresManualReview) ||
+          current.status === "UNCERTAIN" ||
+          current.status === "FAILED";
+        setPaymentNotice(
+          heldReviewStatus
+            ? `Payment recorded for ${current.orderNumber}; order under review.`
+            : `Payment verified for ${current.orderNumber}. Check your order for delivery updates.`
+        );
         setHeldOrder(null);
         attempt.current = null;
+      } else if (current.paymentPending) {
+        setPaymentNotice(`Payment approval for ${current.orderNumber} is awaiting confirmation. Do not pay again. Check status or contact support.`);
+        setHeldOrder(order);
       } else if (current.status === "EXPIRED" || current.status === "CANCELLED") {
         setPaymentNotice(`Order ${current.orderNumber} is ${current.status.toLowerCase()}. Check My Orders before starting again.`);
         setHeldOrder(null);
@@ -182,18 +196,41 @@ export function MiniAppShell() {
     }
   }
 
-  async function handleCheckout(directItems?: Array<{ productId: string; quantity: number }>) {
+  async function handleCheckout(
+    directItems?: Array<{ productId: string; quantity: number }>,
+    recovery?: CheckoutReview
+  ) {
     if (mutationLock.current || busyAction || heldOrder || !bootstrap?.user.acceptedTermsAt || bootstrap.user.acceptedTermsVersion !== bootstrap.brand.termsVersion || pendingPreviewOrder) return;
+    if (recovery && pendingCheckout && !pendingCheckout.canResume) {
+      setBanner({
+        type: "error",
+        text: pendingCheckout.multiple
+          ? "Several unresolved orders need support review before continuing."
+          : "Payment approval is awaiting confirmation. Do not pay again."
+      });
+      return;
+    }
+    if (pendingCheckout && !recovery) {
+      setBanner({
+        type: "error",
+        text: pendingCheckout.canResume
+          ? "Resume or abandon your existing unpaid invoice before starting another checkout."
+          : "Resolve your existing checkout before starting another purchase."
+      });
+      return;
+    }
     if (!bootstrap.flags.livePaymentsEnabled && !bootstrap.flags.canDevSimulatePayment) return;
     if (bootstrap.flags.livePaymentsEnabled && !window.Telegram?.WebApp?.openInvoice) {
       setBanner({ type: "error", text: "Open the store inside Telegram to pay with Stars." });
       return;
     }
-    const review: CheckoutReview = directItems && activeProduct
-      ? { items: directItems, totalXtr: activeProduct.sellingPriceXtr * detailQty }
-      : { items: cart.items.map(i => ({ productId: i.productId, quantity: i.quantity })), totalXtr: cart.totalXtr };
+    const review: CheckoutReview = recovery
+      ? recovery
+      : directItems && activeProduct
+        ? { items: directItems, totalXtr: activeProduct.sellingPriceXtr * detailQty }
+        : { items: cart.items.map(i => ({ productId: i.productId, quantity: i.quantity })), totalXtr: cart.totalXtr };
     if (!review.items.length || !Number.isSafeInteger(review.totalXtr) || review.totalXtr < 1) return;
-    if (!directItems && cart.hasUnavailable) return;
+    if (!recovery && !directItems && cart.hasUnavailable) return;
     if (bootstrap.flags.isLiveSupplierMode && (review.items.length !== 1 || review.items[0]?.quantity !== 1)) return;
     mutationLock.current = true;
     setBusyAction("checkout");
@@ -211,6 +248,7 @@ export function MiniAppShell() {
       if (res.paymentMode !== "live_invoice") {
         setPendingPreviewOrder({ id: res.order.id, orderNumber: res.order.orderNumber, totalXtr: res.order.totalXtr,
           message: res.message ?? "Checkout is paused. No real payment is requested." });
+        await refreshCore();
         return;
       }
       const order = { id: res.order.id, orderNumber: res.order.orderNumber };
@@ -234,6 +272,27 @@ export function MiniAppShell() {
       setActiveProduct(null);
       await refreshCore();
     } finally {
+      mutationLock.current = false;
+      setBusyAction(null);
+    }
+  }
+
+  async function handleAbandonCheckout(order: PendingCheckout) {
+    if (mutationLock.current || busyAction || !order.canResume) return;
+    if (!window.confirm(`Abandon unpaid invoice ${order.orderNumber}? This is not a refund.`)) return;
+    mutationLock.current = true;
+    setBusyAction("abandon-checkout");
+    try {
+      await apiFetch("/api/miniapp/checkout", { method: "DELETE", body: JSON.stringify({ orderId: order.id }) });
+      attempt.current = null;
+      setHeldOrder(null);
+      setPendingPreviewOrder(null);
+      setPaymentNotice(null);
+      setBanner({ type: "success", text: "Unpaid invoice abandoned. You may review a new checkout." });
+    } catch {
+      setBanner({ type: "error", text: "Unable to abandon this invoice. Check payment status or contact support." });
+    } finally {
+      await refreshCore();
       mutationLock.current = false;
       setBusyAction(null);
     }
@@ -408,6 +467,31 @@ export function MiniAppShell() {
           <p>Store details could not be refreshed. Your submitted order or request may already have been recorded.</p>
           <Button variant="outline" onClick={() => void refreshCore()}>Refresh store details</Button>
         </div>}
+        {pendingCheckout && !pendingPreviewOrder && !heldOrder && (
+          <PendingCheckoutCard
+            order={pendingCheckout}
+            busy={busyAction !== null || checkingPayment}
+            canPay={
+              currentTermsAccepted &&
+              (bootstrap.flags.livePaymentsEnabled || bootstrap.flags.canDevSimulatePayment) &&
+              (!bootstrap.flags.isLiveSupplierMode ||
+                (pendingCheckout.items.length === 1 && pendingCheckout.items[0]?.quantity === 1))
+            }
+            onResume={() => {
+              void handleCheckout(undefined, {
+                items: pendingCheckout.items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
+                totalXtr: pendingCheckout.totalXtr
+              });
+            }}
+            onAbandon={() => {
+              void handleAbandonCheckout(pendingCheckout);
+            }}
+            onRefresh={() => {
+              void loadAllData();
+            }}
+            onSupport={() => setTab("support")}
+          />
+        )}
         {paymentNotice && <div role="status" className="space-y-2 rounded-lg border border-hairline bg-surface p-3 text-sm text-ink-secondary">
           <p>{paymentNotice}</p>
           {heldOrder ? <Button variant="outline" disabled={checkingPayment || busyAction !== null} onClick={() => { void checkPayment(heldOrder); }}>{checkingPayment ? "Checking…" : "Check payment status"}</Button>
@@ -459,7 +543,7 @@ export function MiniAppShell() {
         {/* CART TAB */}
         {tab === "cart" && (
           <CartScreen cart={cart} bootstrap={bootstrap} busy={busyAction !== null || checkingPayment}
-            checkoutHeld={Boolean(heldOrder)} onQuantity={(id, quantity) => { void updateCartQty(id, quantity); }}
+            checkoutHeld={Boolean(heldOrder)} hasPendingCheckout={Boolean(pendingCheckout)} onQuantity={(id, quantity) => { void updateCartQty(id, quantity); }}
             onAccept={() => { void handleAcceptTerms(); }} onCheckout={() => { void handleCheckout(); }}
             onBrowse={() => browseCatalog()} onRefresh={() => { void refreshCore(); }} />
         )}
@@ -586,7 +670,7 @@ export function MiniAppShell() {
                   Add to Cart
                 </Button>
                 <Button
-                  disabled={!activeProduct.inStock || activeProduct.deliveryMode === "UNKNOWN" || busyAction !== null || Boolean(heldOrder) || !currentTermsAccepted || (!bootstrap.flags.livePaymentsEnabled && !bootstrap.flags.canDevSimulatePayment)}
+                  disabled={!activeProduct.inStock || activeProduct.deliveryMode === "UNKNOWN" || busyAction !== null || Boolean(heldOrder) || Boolean(pendingCheckout) || !currentTermsAccepted || (!bootstrap.flags.livePaymentsEnabled && !bootstrap.flags.canDevSimulatePayment)}
                   onClick={() => { void handleCheckout([{ productId: activeProduct.id, quantity: detailQty }]); }}
                 >
                   Buy with Stars

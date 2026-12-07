@@ -104,6 +104,22 @@ export interface MiniAppTicket {
   }>;
 }
 
+export interface PendingCheckout {
+  id: string;
+  orderNumber: string;
+  totalXtr: number;
+  expiresAt: string | null;
+  paymentPending: boolean;
+  multiple: boolean;
+  canResume: boolean;
+  items: Array<{
+    productId: string;
+    quantity: number;
+    productTitleSnapshot: string;
+    lineTotalXtr: number;
+  }>;
+}
+
 export interface MiniAppBootstrap {
   user: {
     id: string;
@@ -130,4 +146,5 @@ export interface MiniAppBootstrap {
   featuredProducts: MiniAppProduct[];
   products: MiniAppProduct[];
   cart: MiniAppCart;
+  pendingCheckout?: PendingCheckout | null;
 }

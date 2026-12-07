@@ -83,8 +83,7 @@ export function AdminShell({ initialAdmin }: { initialAdmin: AdminIdentity }) {
     try {
       const response = await fetch("/api/admin/auth/logout", { method: "POST" });
       if (!response.ok) throw new Error("Sign-out failed");
-      router.replace("/admin/login");
-      router.refresh();
+      window.location.assign("/admin/login");
     } catch {
       setMobileMenuOpen(false);
       onFeedback("error", "Sign-out could not be confirmed. Try again.");

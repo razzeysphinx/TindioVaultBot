@@ -3,6 +3,7 @@ import { Prisma, type DeliveryMode, type OrderSource, type PrismaClient } from "
 import { getEnv } from "../config/env.js";
 import { roundMoney } from "../pricing/pricing-engine.js";
 import { recordAuditLog } from "./audit.service.js";
+import { lockCheckoutCustomer, pendingCheckoutWhere } from "./checkout-safety.js";
 import { hasStock } from "./inventory-policy.js";
 
 export interface TelegramProfileInput {
@@ -133,38 +134,41 @@ export async function createCheckoutOrder(
 
   const runCreate = () =>
     prisma.$transaction(async (tx) => {
-      const existingByIdem = await tx.order.findUnique({
-        where: { idempotencyKey: idemKey },
-        include: { items: true, user: true }
+      if (!(await lockCheckoutCustomer(tx, input.userId))) {
+        throw new CheckoutValidationError("USER_NOT_FOUND", "Customer account not found");
+      }
+      const user = await tx.user.findUniqueOrThrow({ where: { id: input.userId } });
+      if (user.isBlocked) {
+        throw new CheckoutValidationError("USER_BLOCKED", "Customer account is suspended");
+      }
+
+      const alias = await tx.checkoutRequestAlias.findUnique({
+        where: { key: idemKey },
+        include: { order: { include: { items: true, user: true } } }
       });
-      if (existingByIdem) {
-        const existingFingerprint = canonicalItems(
-          existingByIdem.items.map((i) => [i.productId, i.quantity])
-        );
+      const original = alias
+        ? null
+        : await tx.order.findUnique({
+            where: { idempotencyKey: idemKey },
+            include: { items: true, user: true }
+          });
+      const existing = alias?.order ?? original;
+      if (existing) {
+        const fingerprint = canonicalItems(existing.items.map((i) => [i.productId, i.quantity]));
         if (
-          existingByIdem.userId !== input.userId ||
-          existingByIdem.source !== input.source ||
-          existingFingerprint !== requestFingerprint
+          existing.userId !== input.userId ||
+          (alias?.source ?? existing.source) !== input.source ||
+          fingerprint !== requestFingerprint
         ) {
           throw new CheckoutValidationError(
             "IDEMPOTENCY_CONFLICT",
             "Checkout request does not match existing order"
           );
         }
-        assertExpectedTotal(input.expectedTotalXtr, existingByIdem.totalXtr);
-        return existingByIdem;
+        assertExpectedTotal(input.expectedTotalXtr, existing.totalXtr);
+        return existing;
       }
 
-      const user = await tx.user.findUnique({ where: { id: input.userId } });
-      if (!user) {
-        throw new CheckoutValidationError("USER_NOT_FOUND", "Customer account not found");
-      }
-      if (user.isBlocked) {
-        throw new CheckoutValidationError(
-          "USER_BLOCKED",
-          user.blockReason ?? "Customer account is suspended"
-        );
-      }
       if (env.SUPPLIER_ADAPTER_MODE === "http" && !user.username?.trim()) {
         throw new CheckoutValidationError(
           "USERNAME_REQUIRED",
@@ -182,22 +186,58 @@ export async function createCheckoutOrder(
         );
       }
 
-      const productIds = Array.from(mergedQty.keys());
+      const now = new Date();
+      await tx.order.updateMany({
+        where: {
+          userId: user.id,
+          status: "AWAITING_PAYMENT",
+          preCheckoutApprovedAt: null,
+          expiresAt: { lte: now }
+        },
+        data: { status: "EXPIRED" }
+      });
+      const pending = await tx.order.findMany({
+        where: pendingCheckoutWhere(user.id, now),
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        take: 2,
+        include: { items: true, user: true }
+      });
+      if (pending.length > 1) {
+        throw new CheckoutValidationError(
+          "CHECKOUT_REVIEW_REQUIRED",
+          "Multiple unresolved orders require support review before another purchase."
+        );
+      }
+      const prior = pending[0];
+      if (prior) {
+        if (prior.preCheckoutApprovedAt) {
+          throw new CheckoutValidationError(
+            "PAYMENT_PENDING",
+            "An approved payment is awaiting confirmation. Check My Orders or contact support. Do not pay again."
+          );
+        }
+        if (canonicalItems(prior.items.map((i) => [i.productId, i.quantity])) !== requestFingerprint) {
+          throw new CheckoutValidationError(
+            "PENDING_CHECKOUT_EXISTS",
+            "Resume or abandon your existing unpaid order before starting another checkout."
+          );
+        }
+        assertExpectedTotal(input.expectedTotalXtr, prior.totalXtr);
+        await tx.checkoutRequestAlias.create({
+          data: { key: idemKey, orderId: prior.id, source: input.source }
+        });
+        return prior;
+      }
+
+      const productIds = Array.from(mergedQty.keys()).sort();
+      for (const productId of productIds) {
+        await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`;
+      }
       const products = await tx.product.findMany({
         where: { id: { in: productIds } },
         include: { category: true }
       });
       const productMap = new Map(products.map((p) => [p.id, p]));
-
-      const now = new Date();
-      // Expire stale unpaid invoices older than expiry window
-      await tx.order.updateMany({
-        where: {
-          status: "AWAITING_PAYMENT",
-          expiresAt: { lt: now }
-        },
-        data: { status: "EXPIRED" }
-      });
 
       let totalXtr = 0;
       let estimatedSupplierCostUsd = 0;
@@ -245,7 +285,7 @@ export async function createCheckoutOrder(
               productId: product.id,
               order: {
                 status: "AWAITING_PAYMENT",
-                OR: [{ expiresAt: null }, { expiresAt: { gt: now } }]
+                OR: [{ preCheckoutApprovedAt: { not: null } }, { expiresAt: null }, { expiresAt: { gt: now } }]
               }
             },
             _sum: { quantity: true }
@@ -332,28 +372,9 @@ export async function createCheckoutOrder(
   try {
     return await runCreate();
   } catch (err) {
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
-      const winner = await prisma.order.findUnique({
-        where: { idempotencyKey: idemKey },
-        include: { items: true, user: true }
-      });
-      if (winner) {
-        const winnerFingerprint = canonicalItems(
-          winner.items.map((i) => [i.productId, i.quantity])
-        );
-        if (
-          winner.userId !== input.userId ||
-          winner.source !== input.source ||
-          winnerFingerprint !== requestFingerprint
-        ) {
-          throw new CheckoutValidationError(
-            "IDEMPOTENCY_CONFLICT",
-            "Checkout request does not match existing order"
-          );
-        }
-        assertExpectedTotal(input.expectedTotalXtr, winner.totalXtr);
-        return winner;
-      }
+    if (err instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(err.code)) {
+      // Database-only retry; same request key. No Telegram/supplier call here.
+      return await runCreate();
     }
     throw err;
   }

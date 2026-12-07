@@ -1,8 +1,8 @@
-import { randomBytes } from "node:crypto";
-import type { Prisma, PrismaClient } from "@tindiovault/db";
+import { Prisma, type PrismaClient } from "@tindiovault/db";
 import { getEnv } from "../config/env.js";
 import { redactSecrets, redactString } from "../security/redact.js";
 import { recordAuditLog } from "./audit.service.js";
+import { lockCheckoutCustomer, pendingCheckoutWhere } from "./checkout-safety.js";
 import { hasStock } from "./inventory-policy.js";
 
 export interface PreCheckoutValidationInput {
@@ -10,6 +10,7 @@ export interface PreCheckoutValidationInput {
   invoicePayload: string;
   totalAmountXtr: number;
   currency: string;
+  preCheckoutQueryId?: string;
 }
 
 export interface PreCheckoutValidationResult {
@@ -71,81 +72,105 @@ export async function validatePreCheckout(
   input: PreCheckoutValidationInput
 ): Promise<PreCheckoutValidationResult> {
   if (input.currency !== "XTR") {
-    return { ok: false, reason: "Unsupported currency; only Telegram Stars (XTR) accepted" };
+    return { ok: false, reason: "Only Telegram Stars (XTR) are accepted" };
   }
-
   const env = getEnv();
-  if (env.SUPPLIER_ADAPTER_MODE === "http") {
-    const liveOk = await isLivePaymentsEnabled(prisma);
-    if (!liveOk) {
-      return { ok: false, reason: "Store checkout is temporarily paused; please try later" };
-    }
+  const realMode = env.NODE_ENV === "production" || env.SUPPLIER_ADAPTER_MODE === "http";
+  if (realMode && !(await isLivePaymentsEnabled(prisma))) {
+    return { ok: false, reason: "Store checkout is paused" };
   }
-
-  const order = await prisma.order.findUnique({
-    where: { invoicePayload: input.invoicePayload },
-    include: {
-      user: true,
-      items: {
-        include: {
-          product: { include: { category: true } }
+  const queryId = input.preCheckoutQueryId;
+  if ((realMode && !queryId) || (queryId !== undefined && (!queryId.trim() || queryId.length > 256))) {
+    return { ok: false, reason: "Invalid checkout query" };
+  }
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const identity = await tx.order.findUnique({
+        where: { invoicePayload: input.invoicePayload },
+        select: { userId: true }
+      });
+      if (!identity || !(await lockCheckoutCustomer(tx, identity.userId))) {
+        return { ok: false, reason: "Order not found" };
+      }
+      const order = await tx.order.findUnique({
+        where: { invoicePayload: input.invoicePayload },
+        include: { user: true, items: { include: { product: { include: { category: true } } } } }
+      });
+      if (!order || order.user.telegramId !== input.telegramId) {
+        return { ok: false, reason: "Invoice owner mismatch" };
+      }
+      if (order.user.isBlocked) {
+        return { ok: false, reason: "Account suspended" };
+      }
+      if (env.SUPPLIER_ADAPTER_MODE === "http" && !order.user.username?.trim()) {
+        return { ok: false, reason: "Telegram @username required" };
+      }
+      if (order.status !== "AWAITING_PAYMENT" || order.paidAt || order.totalXtr !== input.totalAmountXtr) {
+        return { ok: false, reason: "Invoice is not payable or amount changed" };
+      }
+      if (!order.expiresAt || order.expiresAt.getTime() <= Date.now()) {
+        return { ok: false, reason: "Invoice expired; check order status" };
+      }
+      if (order.preCheckoutApprovedAt) {
+        // Same Telegram query replay is idempotent; a different query must never be approved.
+        return queryId && order.preCheckoutQueryId === queryId
+          ? { ok: true, orderId: order.id }
+          : { ok: false, reason: "Another payment is awaiting confirmation. Do not pay again." };
+      }
+      const pending = await tx.order.findMany({
+        where: pendingCheckoutWhere(order.userId),
+        select: { id: true },
+        take: 2
+      });
+      if (pending.length !== 1 || pending[0]?.id !== order.id) {
+        return { ok: false, reason: "Unresolved checkout requires review" };
+      }
+      if (
+        env.SUPPLIER_ADAPTER_MODE === "http" &&
+        (order.items.length !== 1 || order.items[0]?.quantity !== 1)
+      ) {
+        return { ok: false, reason: "One unit per live checkout" };
+      }
+      for (const item of order.items) {
+        if (
+          !item.product.resaleAuthorized ||
+          !item.product.isActive ||
+          item.product.supplierDeleted ||
+          item.product.supplierSource !== env.SUPPLIER_ADAPTER_MODE ||
+          item.product.deliveryMode === "UNKNOWN" ||
+          !item.product.category.isActive ||
+          !hasStock(item.product, item.quantity)
+        ) {
+          return { ok: false, reason: "An item is no longer available" };
         }
       }
+      // The read-only mock validator without queryId is retained solely for core integration tests; actual bot always claims.
+      if (!queryId) {
+        return { ok: true, orderId: order.id };
+      }
+      const claim = await tx.order.updateMany({
+        where: { id: order.id, status: "AWAITING_PAYMENT", preCheckoutApprovedAt: null, paidAt: null },
+        data: { preCheckoutQueryId: queryId, preCheckoutApprovedAt: new Date() }
+      });
+      if (claim.count !== 1) {
+        return { ok: false, reason: "Checkout approval conflict" };
+      }
+      await recordAuditLog(tx, {
+        actorType: "BOT",
+        actorId: order.userId,
+        action: "PRECHECKOUT_APPROVAL_CLAIMED",
+        targetType: "Order",
+        targetId: order.id,
+        details: {}
+      });
+      return { ok: true, orderId: order.id };
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+      return { ok: false, reason: "Checkout approval conflict" };
     }
-  });
-
-  if (!order) {
-    return { ok: false, reason: "Order invoice not found or expired" };
+    throw err;
   }
-  if (order.user.telegramId !== input.telegramId) {
-    return { ok: false, reason: "Customer identity does not match invoice owner" };
-  }
-  if (order.user.isBlocked) {
-    return { ok: false, reason: "Customer account is suspended" };
-  }
-  if (env.SUPPLIER_ADAPTER_MODE === "http" && !order.user.username?.trim()) {
-    return { ok: false, reason: "Telegram @username is required for delivery" };
-  }
-  if (order.status !== "AWAITING_PAYMENT") {
-    return { ok: false, reason: "Order is no longer awaiting payment" };
-  }
-  if (order.expiresAt && order.expiresAt.getTime() <= Date.now()) {
-    return { ok: false, reason: "Checkout invoice expired; please start a new order" };
-  }
-  if (order.totalXtr !== input.totalAmountXtr) {
-    return { ok: false, reason: "Invoice total mismatch; please restart checkout" };
-  }
-
-  if (
-    env.SUPPLIER_ADAPTER_MODE === "http" &&
-    (order.items.length !== 1 || order.items[0]?.quantity !== 1)
-  ) {
-    return { ok: false, reason: "Initial release supports one item per checkout" };
-  }
-
-  for (const item of order.items) {
-    if (
-      !item.product.resaleAuthorized ||
-      !item.product.isActive ||
-      item.product.supplierDeleted ||
-      item.product.supplierSource !== env.SUPPLIER_ADAPTER_MODE ||
-      item.product.deliveryMode === "UNKNOWN" ||
-      !item.product.category.isActive
-    ) {
-      return {
-        ok: false,
-        reason: `${item.productTitleSnapshot} is no longer authorized or active`
-      };
-    }
-    if (!hasStock(item.product, item.quantity)) {
-      return {
-        ok: false,
-        reason: `${item.productTitleSnapshot} is currently out of stock`
-      };
-    }
-  }
-
-  return { ok: true, orderId: order.id };
 }
 
 export interface SuccessfulPaymentInput {
@@ -180,13 +205,24 @@ export async function verifyAndRecordSuccessfulPayment(
 
   const env = getEnv();
   const liveReadyNow =
-    env.SUPPLIER_ADAPTER_MODE === "http" ? await isLivePaymentsEnabled(prisma) : true;
+    env.NODE_ENV === "production" || env.SUPPLIER_ADAPTER_MODE === "http"
+      ? await isLivePaymentsEnabled(prisma)
+      : true;
 
-  const result = await prisma.$transaction(async (tx) => {
-    const existingCharge = await tx.paymentTransaction.findUnique({
-      where: { telegramPaymentChargeId: input.telegramPaymentChargeId },
-      include: { order: { include: { user: true } } }
-    });
+  const record = () =>
+    prisma.$transaction(async (tx) => {
+      const identity = await tx.order.findUnique({
+        where: { invoicePayload: input.invoicePayload },
+        select: { userId: true }
+      });
+      if (!identity || !(await lockCheckoutCustomer(tx, identity.userId))) {
+        throw new PaymentVerificationError("ORDER_NOT_FOUND", "Invoice payload does not match any order");
+      }
+
+      const existingCharge = await tx.paymentTransaction.findUnique({
+        where: { telegramPaymentChargeId: input.telegramPaymentChargeId },
+        include: { order: { include: { user: true } } }
+      });
 
     if (existingCharge) {
       const matchesOriginal =
@@ -244,7 +280,21 @@ export async function verifyAndRecordSuccessfulPayment(
     }
 
     const now = new Date();
-    const shouldHoldForReview = env.SUPPLIER_ADAPTER_MODE === "http" && !liveReadyNow;
+    const liveMode = env.NODE_ENV === "production" || env.SUPPLIER_ADAPTER_MODE === "http";
+    const late =
+      order.status === "EXPIRED" ||
+      (order.expiresAt !== null && order.expiresAt.getTime() <= now.getTime());
+    const missingClaim = liveMode && !order.preCheckoutApprovedAt;
+    const holdReason = late
+      ? "Payment received after invoice expiry or abandonment; operator review required"
+      : order.user.isBlocked
+        ? "Payment received for suspended customer; operator review required"
+        : missingClaim
+          ? "Payment received without a recorded pre-checkout approval; operator review required"
+          : liveMode && !liveReadyNow
+            ? "Payment settled while live purchase gate was disabled; operator review required"
+            : null;
+    const shouldHoldForReview = holdReason !== null;
     const nextStatus = shouldHoldForReview ? "PAID_VERIFIED" : "FULFILLMENT_QUEUED";
 
     // Atomic CAS claim prevents two distinct charge IDs concurrently paying one order
@@ -259,8 +309,7 @@ export async function verifyAndRecordSuccessfulPayment(
         ...(shouldHoldForReview
           ? {
               requiresManualReview: true,
-              failureReason:
-                "Payment settled while live purchase gate was disabled; hold for operator review or refund"
+              failureReason: holdReason
             }
           : {})
       }
@@ -326,8 +375,12 @@ export async function verifyAndRecordSuccessfulPayment(
       });
     }
 
-    if (order.source === "MINIAPP") {
-      await tx.cartItem.deleteMany({ where: { userId: order.userId } });
+    if (!shouldHoldForReview && order.source === "MINIAPP") {
+      for (const item of order.items) {
+        await tx.cartItem.deleteMany({
+          where: { userId: order.userId, productId: item.productId, quantity: item.quantity }
+        });
+      }
     }
 
     await recordAuditLog(tx, {
@@ -352,6 +405,16 @@ export async function verifyAndRecordSuccessfulPayment(
       paymentId: payment.id
     };
   });
+
+  let result: Awaited<ReturnType<typeof record>>;
+  try {
+    result = await record();
+  } catch (error) {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") {
+      throw error;
+    }
+    result = await record();
+  }
 
   // Best-effort immediate dispatch; durable FulfillmentOutbox guarantees recovery on transient error
   if (!result.alreadyProcessed && result.enqueueOutbox && input.dispatchFulfillment) {
@@ -398,7 +461,14 @@ export async function simulateDevPaymentForOrder(
 
   const order = await prisma.order.findUnique({
     where: { id: params.orderId },
-    include: { user: true }
+    include: {
+      user: true,
+      payments: {
+        where: { telegramPaymentChargeId: { startsWith: "DEV-SIM-" } },
+        orderBy: { createdAt: "asc" },
+        take: 1
+      }
+    }
   });
   if (!order) {
     throw new PaymentVerificationError("ORDER_NOT_FOUND", "Order not found");
@@ -407,7 +477,22 @@ export async function simulateDevPaymentForOrder(
     throw new PaymentVerificationError("IDENTITY_MISMATCH", "Customer does not own order");
   }
 
-  const syntheticChargeId = `DEV-SIM-XTR-${order.orderNumber}-${randomBytes(4).toString("hex").toUpperCase()}`;
+  const existingSimCharge = order.payments[0]?.telegramPaymentChargeId;
+  if (!existingSimCharge) {
+    if (
+      order.status !== "AWAITING_PAYMENT" ||
+      order.paidAt ||
+      order.preCheckoutApprovedAt ||
+      (order.expiresAt && order.expiresAt.getTime() <= Date.now())
+    ) {
+      throw new PaymentVerificationError(
+        "ORDER_NOT_PAYABLE",
+        "Simulated payment cannot be applied to an expired, approved, or already settled order"
+      );
+    }
+  }
+
+  const syntheticChargeId = existingSimCharge ?? `DEV-SIM-XTR-${order.orderNumber}`;
   return verifyAndRecordSuccessfulPayment(prisma, {
     telegramId: params.telegramId,
     invoicePayload: order.invoicePayload,

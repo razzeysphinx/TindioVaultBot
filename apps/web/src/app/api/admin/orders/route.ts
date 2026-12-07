@@ -68,29 +68,92 @@ export async function PATCH(req: NextRequest) {
     if (!rawBody.ok) return rawBody.error;
     const body = reviewSchema.parse(rawBody.data);
     const prisma = getPrisma();
-    const updated = await prisma.order.update({
-      where: { id: body.orderId },
-      data: {
-        requiresManualReview: !body.clearManualReview,
-        reviewedByAdminId: auth.session.sub,
-        reviewedAt: new Date(),
-        reviewNote: body.reviewNote
+    const outcome = await prisma.$transaction(async (tx) => {
+      const existing = await tx.order.findUnique({
+        where: { id: body.orderId },
+        select: { id: true, orderNumber: true, status: true, requiresManualReview: true }
+      });
+      if (!existing) {
+        return { kind: "NOT_FOUND" as const };
       }
+      if (
+        body.clearManualReview &&
+        ["PAID_VERIFIED", "UNCERTAIN", "SUPPLIER_PROCESSING"].includes(existing.status)
+      ) {
+        return { kind: "BLOCKED" as const };
+      }
+
+      if (body.clearManualReview) {
+        const cas = await tx.order.updateMany({
+          where: {
+            id: body.orderId,
+            status: { notIn: ["PAID_VERIFIED", "UNCERTAIN", "SUPPLIER_PROCESSING"] }
+          },
+          data: {
+            requiresManualReview: false,
+            reviewedByAdminId: auth.session.sub,
+            reviewedAt: new Date(),
+            reviewNote: body.reviewNote
+          }
+        });
+        if (cas.count !== 1) {
+          return { kind: "BLOCKED" as const };
+        }
+      } else {
+        await tx.order.update({
+          where: { id: body.orderId },
+          data: {
+            requiresManualReview: existing.requiresManualReview,
+            reviewedByAdminId: auth.session.sub,
+            reviewedAt: new Date(),
+            reviewNote: body.reviewNote
+          }
+        });
+      }
+
+      const updated = await tx.order.findUniqueOrThrow({
+        where: { id: body.orderId },
+        select: {
+          id: true,
+          orderNumber: true,
+          status: true,
+          requiresManualReview: true,
+          reviewedAt: true
+        }
+      });
+
+      await recordAuditLog(tx, {
+        actorType: "ADMIN",
+        actorId: auth.session.sub,
+        actorRole: auth.session.role,
+        action: "ORDER_MANUALLY_REVIEWED",
+        targetType: "Order",
+        targetId: updated.id,
+        details: {
+          orderNumber: updated.orderNumber,
+          reviewNote: body.reviewNote,
+          clearManualReview: body.clearManualReview
+        }
+      });
+
+      return { kind: "OK" as const, order: updated };
     });
 
-    await recordAuditLog(prisma, {
-      actorType: "ADMIN",
-      actorId: auth.session.sub,
-      actorRole: auth.session.role,
-      action: "ORDER_MANUALLY_REVIEWED",
-      targetType: "Order",
-      targetId: updated.id,
-      details: { orderNumber: updated.orderNumber, reviewNote: body.reviewNote }
-    });
+    if (outcome.kind === "NOT_FOUND") {
+      return jsonError(404, "ORDER_NOT_FOUND", "Order not found");
+    }
+    if (outcome.kind === "BLOCKED") {
+      return jsonError(
+        409,
+        "RECONCILIATION_REQUIRED",
+        "Reconcile payment or supplier status before clearing this manual review hold."
+      );
+    }
 
-    return NextResponse.json({ ok: true, order: { id: updated.id, orderNumber: updated.orderNumber,
-      status: updated.status, requiresManualReview: updated.requiresManualReview, reviewedAt: updated.reviewedAt
-    } }, { headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json(
+      { ok: true, order: outcome.order },
+      { headers: { "Cache-Control": "private, no-store" } }
+    );
   } catch (err) {
     return jsonError(400, "ORDER_REVIEW_ERROR", err instanceof Error ? err.message : "Failed");
   }

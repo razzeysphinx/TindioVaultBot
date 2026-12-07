@@ -15,9 +15,9 @@ export async function drainFulfillmentOutbox(): Promise<number> {
   for (const row of rows) {
     const order = await prisma.order.findUnique({
       where: { id: row.orderId },
-      select: { status: true }
+      select: { status: true, requiresManualReview: true }
     });
-    if (!order || !["PAID_VERIFIED", "FULFILLMENT_QUEUED"].includes(order.status)) {
+    if (!order || order.requiresManualReview || !["PAID_VERIFIED", "FULFILLMENT_QUEUED"].includes(order.status)) {
       await prisma.fulfillmentOutbox.update({
         where: { orderId: row.orderId },
         data: { dispatchedAt: new Date() }
