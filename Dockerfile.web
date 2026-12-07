@@ -16,6 +16,12 @@ COPY tsconfig.base.json ./
 COPY packages ./packages
 COPY apps ./apps
 ENV NEXT_OUTPUT_STANDALONE=true
+ARG NEXT_PUBLIC_APP_URL=https://staging.example.invalid
+ARG NEXT_PUBLIC_MINIAPP_URL=https://staging.example.invalid/miniapp
+ARG TINDIOVAULT_PUBLIC_BOT_USERNAME=
+ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
+ENV NEXT_PUBLIC_MINIAPP_URL=$NEXT_PUBLIC_MINIAPP_URL
+ENV TINDIOVAULT_PUBLIC_BOT_USERNAME=$TINDIOVAULT_PUBLIC_BOT_USERNAME
 RUN pnpm build && \
     mkdir -p /app/prisma-engine && \
     cp -L $(find /app/node_modules -name "libquery_engine-linux-musl-openssl-3.0.x.so.node" | head -n 1) /app/prisma-engine/libquery_engine-linux-musl-openssl-3.0.x.so.node

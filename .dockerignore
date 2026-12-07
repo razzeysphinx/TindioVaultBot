@@ -3,7 +3,13 @@
 .git/
 .env
 .env.*
-!.env.example
+**/.env
+**/.env.*
+**/API_DOCS.md
+**/p05.env
+**/p06.env
+**/*.pem
+**/*.key
 **/dist/
 **/.next/
 **/coverage/

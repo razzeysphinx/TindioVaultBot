@@ -1,0 +1,85 @@
+name: tindiovault-p06-staging
+x-app-env: &app-env
+  NODE_ENV: production
+  TINDIOVAULT_MOCK_STAGING: 'true'
+  ENABLE_LIVE_PAYMENTS: 'false'
+  ENABLE_LIVE_SUPPLIER_PURCHASES: 'false'
+  ENABLE_TELEGRAM_LEDGER_READS: 'false'
+  SUPPLIER_ADAPTER_MODE: mock
+  SUPPLIER_API_DOCS_VERIFIED: 'false'
+  SUPPLIER_LIVE_CONTRACT_CONFIRMED: 'false'
+  SUPPLIER_CATALOG_COMPLETE_CONFIRMED: 'false'
+  SUPPLIER_CONNECTION_CODE: ''
+  SUPPLIER_API_BASE_URL: ''
+  SUPPLIER_API_KEY: ''
+  SUPPLIER_API_SECRET: ''
+  ALLOW_DEV_INITDATA_BYPASS: 'false'
+  QUEUE_MODE: bullmq
+  BOT_MODE: polling
+  ADMIN_TELEGRAM_CHAT_IDS: ''
+  DATABASE_URL: postgresql://staging:${P06_DB_PASSWORD:?required}@postgres:5432/tindiovault_staging?schema=public&connect_timeout=5&pool_timeout=5
+  REDIS_URL: redis://:${P06_REDIS_PASSWORD:?required}@redis:6379
+  NEXT_PUBLIC_APP_URL: https://staging.example.invalid
+  NEXT_PUBLIC_MINIAPP_URL: https://staging.example.invalid/miniapp
+  BOT_TOKEN: ${P06_FAKE_BOT_TOKEN:?required}
+  DELIVERY_ENCRYPTION_KEY: ${P06_ENCRYPTION_KEY:?required}
+  ADMIN_SESSION_SECRET: ${P06_SESSION_SECRET:?required}
+  ADMIN_SEED_PASSWORD: ${P06_ADMIN_PASSWORD:?required}
+  ADMIN_SEED_EMAIL: owner@staging.example.invalid
+  TELEGRAM_WEBHOOK_SECRET: ${P06_TELEGRAM_SECRET:?required}
+  SUPPLIER_WEBHOOK_SECRET: ${P06_SUPPLIER_SECRET:?required}
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: staging
+      POSTGRES_DB: tindiovault_staging
+      POSTGRES_PASSWORD: ${P06_DB_PASSWORD:?required}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD, pg_isready, -U, staging, -d, tindiovault_staging]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    environment:
+      REDISCLI_AUTH: ${P06_REDIS_PASSWORD:?required}
+    command: [redis-server, --appendonly, 'yes', --maxmemory-policy, noeviction, --requirepass, '${P06_REDIS_PASSWORD:?required}']
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  init:
+    image: tindiovault-p06-worker:local
+    build: {context: ., dockerfile: Dockerfile.worker}
+    environment:
+      <<: *app-env
+      P06_INIT_APPROVED: 'true'
+    command: [node, scripts/p06-staging-init.mjs]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    restart: 'no'
+  web:
+    build: {context: ., dockerfile: Dockerfile.web}
+    environment: *app-env
+    depends_on:
+      init: {condition: service_completed_successfully}
+    ports: ['127.0.0.1:3300:3000']
+    restart: 'no'
+  worker:
+    image: tindiovault-p06-worker:local
+    build: {context: ., dockerfile: Dockerfile.worker}
+    environment: *app-env
+    depends_on:
+      init: {condition: service_completed_successfully}
+    restart: 'no'
+networks:
+  default:
+    internal: true
+volumes:
+  pgdata:
+  redisdata:

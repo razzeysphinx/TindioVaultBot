@@ -114,3 +114,76 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Required high and critical dependency audit
         run: pnpm audit --audit-level high
+
+  staging-container-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Record Docker runtime and verify smoke file ignored
+        run: |
+          docker --version
+          docker compose version
+          git check-ignore -v .env.p06-smoke
+      - name: Generate disposable environment
+        run: node scripts/p06-make-smoke-env.mjs .env.p06-smoke
+      - name: Build production runner images
+        run: docker compose --env-file .env.p06-smoke -f compose.staging.yml build
+      - name: Record image metadata and verify static build safety
+        run: |
+          docker images --digests --format "{{.Repository}}:{{.Tag}} {{.ID}} {{.Digest}}" | grep -E 'tindiovault-p06-|postgres|redis' || true
+          docker run --rm --entrypoint node tindiovault-p06-staging-web -e "
+            const fs = require('node:fs'), path = require('node:path');
+            function walk(d){ return fs.readdirSync(d).flatMap(f => { const p = path.join(d,f); return fs.statSync(p).isDirectory() ? walk(p) : [p]; }); }
+            const hits = [];
+            for (const f of walk('apps/web/.next/static')) {
+              if (!/\.(js|css|json)$/.test(f)) continue;
+              const t = fs.readFileSync(f, 'utf8');
+              if (/REPLACE_WITH_DEV_BOT_TOKEN|conn_|larastock\.store|BEGIN PRIVATE KEY|ADMIN_SESSION_SECRET|DELIVERY_ENCRYPTION_KEY/.test(t)) hits.push(f);
+            }
+            if (hits.length) { console.error('SCAN_HITS', hits); process.exit(1); }
+            console.log('WEB_STATIC_SCAN_OK');
+          "
+          ! docker history --no-trunc tindiovault-p06-staging-web | grep -qiE "BOT_TOKEN|ENCRYPTION_KEY|ADMIN_SESSION_SECRET|DATABASE_URL|REDIS_URL"
+          ! docker history --no-trunc tindiovault-p06-worker:local | grep -qiE "BOT_TOKEN|ENCRYPTION_KEY|ADMIN_SESSION_SECRET|DATABASE_URL|REDIS_URL"
+      - name: Verify failed init blocks web and worker startup
+        run: |
+          cp .env.p06-smoke .env.p06-smoke-fail
+          sed -i 's/^P06_ENCRYPTION_KEY=.*/P06_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/' .env.p06-smoke-fail
+          if docker compose --env-file .env.p06-smoke-fail -p tindiovault-p06-failgate -f compose.staging.yml up -d --wait --wait-timeout 120; then
+            echo "Expected failed init to block startup"
+            exit 1
+          fi
+          RUNNING_APP=$(docker compose --env-file .env.p06-smoke-fail -p tindiovault-p06-failgate -f compose.staging.yml ps --services --status running || true)
+          if echo "$RUNNING_APP" | grep -qE '^(web|worker)$'; then
+            echo "Failed init allowed web/worker to run"
+            exit 1
+          fi
+          docker compose --env-file .env.p06-smoke-fail -p tindiovault-p06-failgate -f compose.staging.yml down -v --remove-orphans
+          rm -f .env.p06-smoke-fail
+      - name: Start isolated services after migrations
+        run: |
+          if ! docker compose --env-file .env.p06-smoke -f compose.staging.yml up -d --wait --wait-timeout 240; then
+            docker compose --env-file .env.p06-smoke -f compose.staging.yml ps
+            exit 1
+          fi
+          docker compose --env-file .env.p06-smoke -f compose.staging.yml ps
+      - name: Verify production container readiness and mock safety
+        run: node scripts/p06-smoke.mjs .env.p06-smoke
+      - name: Remove disposable resources
+        if: always()
+        run: |
+          if [ -f .env.p06-smoke-fail ]; then
+            docker compose --env-file .env.p06-smoke-fail -p tindiovault-p06-failgate -f compose.staging.yml down -v --remove-orphans || true
+            rm -f .env.p06-smoke-fail
+          fi
+          if [ -f .env.p06-smoke ]; then
+            docker compose --env-file .env.p06-smoke -f compose.staging.yml down -v --remove-orphans
+            rm -f .env.p06-smoke
+          fi
