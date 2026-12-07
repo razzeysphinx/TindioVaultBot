@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { Socket } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -5,7 +6,10 @@ import {
   StockLaraAdapter,
   abandonUnapprovedCheckout,
   acceptCurrentTerms,
+  acquireSharedSupplierQuota,
+  closeSharedQuotaRedis,
   createCheckoutOrder,
+  createSupplierAdapter,
   getCurrentTermsState,
   getDecryptedDeliveryForCustomer,
   getPendingCheckout,
@@ -20,7 +24,9 @@ import {
   reconcileRefund,
   recoverCheckoutPayment,
   requestOrderRefund,
+  reserveSupplierQuota,
   resetEnvCache,
+  resetSharedSupplierAdapter,
   roundMoney,
   upsertTelegramUser,
   validatePreCheckout,
@@ -38,6 +44,7 @@ import {
   dispatchOrderFulfillment,
   drainFulfillmentOutbox,
   getAutomationQueue,
+  getRedisConnection,
   pollStockLaraChanges,
   recoverStrandedPaidOrders,
   runCatalogSyncJob,
@@ -1858,6 +1865,152 @@ describe.skipIf(!(pgReady && redisReady))(
           data: { cursor: BigInt(0), lastPolledAt: null }
         });
         await second.$disconnect();
+      }
+    });
+
+    it("P06 uses an atomic rolling quota across independent Redis clients", async () => {
+      const first = getRedisConnection();
+      const second = first.duplicate();
+      const key = `fixture-quota-${randomUUID()}`;
+      const keysToClean = [key, `${key}-other`, `${key}-lower`].map(
+        (k) => `tindiovault:supplier:rolling:v1:${createHash("sha256").update(k).digest("hex")}`
+      );
+      try {
+        const results = await Promise.all(
+          Array.from({ length: 60 }, (_, i) =>
+            reserveSupplierQuota(i % 2 ? first : second, key, 0.45)
+          )
+        );
+        expect(results.filter((v) => v === 0)).toHaveLength(27);
+        expect(results.filter((v) => v > 0)).toHaveLength(33);
+        expect(await reserveSupplierQuota(second, `${key}-other`, 0.45)).toBe(0);
+        const smaller = await Promise.all(
+          Array.from({ length: 8 }, () => reserveSupplierQuota(first, `${key}-lower`, 0.1))
+        );
+        expect(smaller.filter((v) => v === 0)).toHaveLength(6);
+      } finally {
+        await first.del(...keysToClean);
+        await second.quit();
+      }
+    });
+
+    it("P06 enforces deterministic 61s rolling window expiry across independent clients without raw key leakage", async () => {
+      const first = getRedisConnection();
+      const second = first.duplicate();
+      const rawKey = `sk_secret_p06_window_${randomUUID()}`;
+      const hashedKey = `tindiovault:supplier:rolling:v1:${createHash("sha256").update(rawKey).digest("hex")}`;
+      try {
+        const timeParts = (await first.time()) as [string, string];
+        const redisNowMs = Number(timeParts[0]) * 1000 + Math.floor(Number(timeParts[1]) / 1000);
+        const pipeline = first.pipeline();
+        const seedIds = Array.from({ length: 27 }, (_, i) => `seed-59s-${i}-${randomUUID()}`);
+        for (const id of seedIds) {
+          pipeline.zadd(hashedKey, redisNowMs - 59_000, id);
+        }
+        pipeline.pexpire(hashedKey, 66_000);
+        await pipeline.exec();
+
+        const blockedWait = await reserveSupplierQuota(second, rawKey, 0.45);
+        expect(blockedWait).toBeGreaterThan(0);
+        expect(blockedWait).toBeLessThanOrEqual(61_000);
+
+        const allKeys = await first.keys("tindiovault:supplier:rolling:*");
+        expect(allKeys).toContain(hashedKey);
+        expect(allKeys.join("\n")).not.toContain(rawKey);
+
+        const expiredPipeline = first.pipeline();
+        for (const id of seedIds) {
+          expiredPipeline.zadd(hashedKey, redisNowMs - 62_000, id);
+        }
+        await expiredPipeline.exec();
+
+        const reAdmitted = await Promise.all(
+          Array.from({ length: 28 }, (_, i) =>
+            reserveSupplierQuota(i % 2 ? first : second, rawKey, 0.45)
+          )
+        );
+        expect(reAdmitted.filter((v) => v === 0)).toHaveLength(27);
+        expect(reAdmitted.filter((v) => v > 0)).toHaveLength(1);
+      } finally {
+        await first.del(hashedKey);
+        await second.quit();
+      }
+    });
+
+    it("P06 shares the rolling factory quota across simulated processes and isolates distinct API keys", async () => {
+      const first = getRedisConnection();
+      const keyA = `sk_p06_proc_a_${randomUUID()}`;
+      const keyB = `sk_p06_proc_b_${randomUUID()}`;
+      const bucketA = `tindiovault:supplier:rolling:v1:${createHash("sha256").update(keyA).digest("hex")}`;
+      const bucketB = `tindiovault:supplier:rolling:v1:${createHash("sha256").update(keyB).digest("hex")}`;
+      const prevEnv = { ...process.env };
+      let fetchCalls = 0;
+
+      try {
+        const timeParts = (await first.time()) as [string, string];
+        const redisNowMs = Number(timeParts[0]) * 1000 + Math.floor(Number(timeParts[1]) / 1000);
+        const pipeline = first.pipeline();
+        for (let i = 0; i < 26; i++) {
+          pipeline.zadd(bucketA, redisNowMs - 10_000, `prefill-${i}-${randomUUID()}`);
+        }
+        pipeline.pexpire(bucketA, 66_000);
+        await pipeline.exec();
+
+        globalThis.fetch = (async () => {
+          fetchCalls += 1;
+          return new Response(JSON.stringify({ balance: 42.5 }), { status: 200 });
+        }) as typeof fetch;
+
+        process.env.SUPPLIER_ADAPTER_MODE = "http";
+        process.env.SUPPLIER_API_DOCS_VERIFIED = "true";
+        process.env.SUPPLIER_CURRENCY = "USD";
+        process.env.SUPPLIER_BALANCE_JSON_PATH = "balance";
+        process.env.SUPPLIER_RATE_LIMIT_RPS = "0.45";
+        process.env.SUPPLIER_CONNECTION_CODE = `conn_${Buffer.from(
+          JSON.stringify({ k: keyA, u: "https://larastock.store/api/p06-process-a" })
+        ).toString("base64")}`;
+        resetEnvCache();
+        resetSharedSupplierAdapter();
+
+        // Replica/process 1 consumes the 27th slot cleanly
+        const webAdapter = createSupplierAdapter();
+        const bal = await webAdapter.getBalance();
+        expect(bal.availableBalanceUsd).toBe(42.5);
+        expect(fetchCalls).toBe(1);
+
+        // Replica/process 2 (fresh factory singleton, same API key & Redis) blocks before sending upstream fetch
+        resetSharedSupplierAdapter();
+        const workerAdapter = createSupplierAdapter();
+        await expect(workerAdapter.getBalance()).rejects.toThrow(/Shared supplier quota (busy|unavailable)/);
+        expect(fetchCalls).toBe(1);
+
+        // Separate supplier API key uses an independent quota bucket cleanly
+        process.env.SUPPLIER_CONNECTION_CODE = `conn_${Buffer.from(
+          JSON.stringify({ k: keyB, u: "https://larastock.store/api/p06-process-b" })
+        ).toString("base64")}`;
+        resetEnvCache();
+        resetSharedSupplierAdapter();
+        const otherKeyAdapter = createSupplierAdapter();
+        const balB = await otherKeyAdapter.getBalance();
+        expect(balB.availableBalanceUsd).toBe(42.5);
+        expect(fetchCalls).toBe(2);
+
+        // Explicit exported helper still adheres to quota when unused slot remains
+        await expect(acquireSharedSupplierQuota("redis://127.0.0.1:6379", keyB, 0.45)).resolves.toBeUndefined();
+
+        // Disconnected real ioredis client fails closed on reserveSupplierQuota
+        const disconnected = first.duplicate();
+        disconnected.disconnect();
+        await expect(reserveSupplierQuota(disconnected, keyB, 0.45)).rejects.toThrow();
+      } finally {
+        closeSharedQuotaRedis();
+        resetSharedSupplierAdapter();
+        process.env = prevEnv;
+        resetEnvCache();
+        globalThis.fetch = (async () => {
+          throw new Error("Unexpected external network request in worker integration test");
+        }) as typeof fetch;
+        await first.del(bucketA, bucketB);
       }
     });
   }
