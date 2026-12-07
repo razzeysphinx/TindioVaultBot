@@ -19,7 +19,7 @@ import { getPrisma } from "@tindiovault/db";
 export function jsonError(status: number, code: string, message: string) {
   return NextResponse.json(
     { ok: false, error: { code, message: redactString(message) } },
-    { status }
+    { status, headers: { "Cache-Control": "private, no-store" } }
   );
 }
 
@@ -74,6 +74,12 @@ export async function requireMiniAppUser(req: NextRequest) {
         firstName: "Dev",
         lastName: "Customer"
       });
+      if (user.isBlocked) {
+        return {
+          error: jsonError(403, "USER_BLOCKED", user.blockReason ?? "Account suspended"),
+          user: null
+        };
+      }
       return { error: null, user };
     }
 

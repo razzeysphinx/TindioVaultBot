@@ -39,6 +39,9 @@ function isPortOpen(host: string, port: number): Promise<boolean> {
 
 const pgReady = await isPortOpen("127.0.0.1", 5432);
 const redisReady = await isPortOpen("127.0.0.1", 6379);
+if (process.env.TINDIOVAULT_REQUIRE_REDIS_TESTS === "true" && !(pgReady && redisReady)) {
+  throw new Error("Required disposable PostgreSQL and Redis services are unavailable");
+}
 
 describe.skipIf(!(pgReady && redisReady))(
   "Live Docker PostgreSQL 16 + Redis 7 BullMQ worker integration",
@@ -46,24 +49,42 @@ describe.skipIf(!(pgReady && redisReady))(
     const dbUrl = "postgresql://postgres:postgres@127.0.0.1:5432/tindiovault?schema=public";
     const prisma = createPrismaClient(dbUrl);
     let workerHandle: { stop: () => Promise<void> } | null = null;
+    const originalFetch = globalThis.fetch;
 
     beforeAll(async () => {
       process.env.DATABASE_URL = dbUrl;
       process.env.REDIS_URL = "redis://127.0.0.1:6379";
       process.env.QUEUE_MODE = "bullmq";
       process.env.SUPPLIER_ADAPTER_MODE = "mock";
+      process.env.ENABLE_LIVE_PAYMENTS = "false";
+      process.env.ENABLE_LIVE_SUPPLIER_PURCHASES = "false";
+      process.env.SUPPLIER_API_DOCS_VERIFIED = "false";
+      process.env.SUPPLIER_LIVE_CONTRACT_CONFIRMED = "false";
+      process.env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED = "false";
+      process.env.ADMIN_TELEGRAM_CHAT_IDS = "";
+      process.env.BOT_TOKEN = "0000000000:REPLACE_WITH_DEV_BOT_TOKEN";
+      globalThis.fetch = (async () => {
+        throw new Error("Unexpected external network request in worker integration test");
+      }) as typeof fetch;
       resetEnvCache();
       await seedDatabase(prisma);
       workerHandle = await startWorkerProcess();
     });
 
     afterAll(async () => {
-      await workerHandle?.stop();
-      await closeQueueClients();
-      await prisma.$disconnect();
-      await disconnectPrisma();
-      process.env.QUEUE_MODE = "inline";
-      resetEnvCache();
+      try {
+        if (workerHandle) {
+          await workerHandle.stop();
+          workerHandle = null;
+        }
+        await closeQueueClients();
+        await prisma.$disconnect();
+        await disconnectPrisma();
+        process.env.QUEUE_MODE = "inline";
+        resetEnvCache();
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
     });
 
     it("enqueues fulfillment in BullMQ/Redis and processes it asynchronously into Postgres", async () => {
@@ -104,7 +125,19 @@ describe.skipIf(!(pgReady && redisReady))(
         await new Promise((r) => setTimeout(r, 150));
       }
 
+      const verifiedOrder = await prisma.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: {
+          delivery: true,
+          payments: { where: { status: "VERIFIED" } },
+          supplierAttempts: true
+        }
+      });
       expect(finalStatus).toBe("FULFILLED");
+      expect(verifiedOrder.status).toBe("FULFILLED");
+      expect(verifiedOrder.delivery).not.toBeNull();
+      expect(verifiedOrder.payments).toHaveLength(1);
+      expect(verifiedOrder.supplierAttempts).toHaveLength(1);
 
       await runCatalogSyncJob();
       await runDailyReportJob();
@@ -112,9 +145,18 @@ describe.skipIf(!(pgReady && redisReady))(
         orderBy: { createdAt: "desc" }
       });
       expect(latestReport).not.toBeNull();
+
+      if (workerHandle) {
+        await workerHandle.stop();
+        workerHandle = null;
+      }
     });
 
     it("drains outbox, recovers only attempt-free stranded orders, delivers protect_content notifications, and advances /changes cursor safely", async () => {
+      if (workerHandle) {
+        await workerHandle.stop();
+        workerHandle = null;
+      }
       const product = await prisma.product.findUniqueOrThrow({
         where: { sku: "TV-DEV-JETBRAINS-1M" }
       });
@@ -184,9 +226,11 @@ describe.skipIf(!(pgReady && redisReady))(
       const prevBotToken = process.env.BOT_TOKEN;
       const prevFetch = globalThis.fetch;
       const sentPayloads: Array<Record<string, unknown>> = [];
+      const unexpectedCalls: Array<{ validOrigin: boolean; validMethod: boolean; validPath: boolean; tokenLeaked: boolean }> = [];
       let simulateForbidden = false;
       try {
-        process.env.BOT_TOKEN = "7123456789:AAH_test_worker_notify_token_1234";
+        const testBotToken = "7123456789:AAH_test_worker_notify_token_1234";
+        process.env.BOT_TOKEN = testBotToken;
         resetEnvCache();
 
         const fulfilledOrder = await createCheckoutOrder(prisma, {
@@ -218,8 +262,19 @@ describe.skipIf(!(pgReady && redisReady))(
           }
         });
 
-        globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-          const parsedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+          const parsed = new URL(String(url));
+          const method = (init?.method ?? "GET").toUpperCase();
+          const rawBody = String(init?.body ?? "{}");
+          const validOrigin = parsed.origin === "https://api.telegram.org";
+          const validPath = parsed.pathname === `/bot${testBotToken}/sendMessage`;
+          const validMethod = method === "POST";
+          const tokenLeaked = rawBody.includes(testBotToken);
+          if (!validOrigin || !validPath || !validMethod || tokenLeaked) {
+            unexpectedCalls.push({ validOrigin, validMethod, validPath, tokenLeaked });
+            return new Response(JSON.stringify({ ok: false, error_code: 400 }), { status: 400 });
+          }
+          const parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
           sentPayloads.push(parsedBody);
           if (simulateForbidden) {
             return new Response(JSON.stringify({ ok: false, error_code: 403 }), { status: 403 });
@@ -230,6 +285,7 @@ describe.skipIf(!(pgReady && redisReady))(
         }) as typeof fetch;
 
         const sentCount = await deliverPendingNotifications();
+        expect(unexpectedCalls).toEqual([]);
         expect(sentCount).toBeGreaterThanOrEqual(1);
         expect(sentPayloads.some((p) => p.protect_content === true && p.chat_id === user.telegramId)).toBe(
           true
@@ -246,6 +302,7 @@ describe.skipIf(!(pgReady && redisReady))(
           data: { sentAt: null, nextAttemptAt: new Date(Date.now() - 1000), attempts: 0 }
         });
         await deliverPendingNotifications();
+        expect(unexpectedCalls).toEqual([]);
         const backedOff = await prisma.deliveryNotification.findUniqueOrThrow({
           where: { orderId: fulfilledOrder.id }
         });

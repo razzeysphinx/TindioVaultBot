@@ -4,51 +4,95 @@ on:
   push:
     branches: [master, main, develop, 'uiux/**']
   pull_request:
-    branches: [master, main, develop]
+    branches: [master, main, develop, 'uiux/**']
+
+permissions:
+  contents: read
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       ENABLE_LIVE_PAYMENTS: "false"
       ENABLE_LIVE_SUPPLIER_PURCHASES: "false"
       SUPPLIER_ADAPTER_MODE: "mock"
-
+      SUPPLIER_API_DOCS_VERIFIED: "false"
+      SUPPLIER_LIVE_CONTRACT_CONFIRMED: "false"
+      SUPPLIER_CATALOG_COMPLETE_CONFIRMED: "false"
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
         with:
           version: 10.34.5
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:packages
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - name: Unit and isolated PostgreSQL integration tests
+        run: pnpm exec vitest run --exclude tests/integration/bullmq-redis.integration.test.ts
+      - run: pnpm build
+      - run: pnpm exec playwright install chromium --with-deps
+      - name: Browser regressions
+        run: pnpm test:e2e --reporter=line,html
+        env:
+          PLAYWRIGHT_HTML_OPEN: never
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build packages & generate Prisma Client
-        run: pnpm build:packages
-
-      - name: Lint
-        run: pnpm lint
-
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Run unit & PostgreSQL integration tests
-        run: pnpm test
-
-      - name: Production build
-        run: pnpm build
-
-      - name: Install Playwright Chromium
-        run: pnpm exec playwright install chromium --with-deps
-
-      - name: Run Playwright E2E suite
-        run: pnpm test:e2e
+  postgres-redis-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: tindiovault
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tindiovault"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/tindiovault?schema=public
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/tindiovault?schema=public
+      REDIS_URL: redis://127.0.0.1:6379
+      QUEUE_MODE: bullmq
+      ENABLE_LIVE_PAYMENTS: "false"
+      ENABLE_LIVE_SUPPLIER_PURCHASES: "false"
+      SUPPLIER_ADAPTER_MODE: "mock"
+      SUPPLIER_API_DOCS_VERIFIED: "false"
+      SUPPLIER_LIVE_CONTRACT_CONFIRMED: "false"
+      SUPPLIER_CATALOG_COMPLETE_CONFIRMED: "false"
+      ADMIN_TELEGRAM_CHAT_IDS: ""
+      TINDIOVAULT_REQUIRE_REDIS_TESTS: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:packages
+      - name: Apply tracked migrations to disposable PostgreSQL
+        run: pnpm --filter @tindiovault/db db:deploy
+      - name: Required real PostgreSQL and Redis worker tests
+        run: pnpm exec vitest run tests/integration/bullmq-redis.integration.test.ts

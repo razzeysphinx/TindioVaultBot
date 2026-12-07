@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { getRolePermissions } from "@tindiovault/core";
+import { getPrisma } from "@tindiovault/db";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { getAdminSessionFromRequest } from "@/lib/server-auth";
 
@@ -7,18 +8,22 @@ export const dynamic = "force-dynamic";
 
 export default async function AdminPage() {
   const session = await getAdminSessionFromRequest();
-  if (!session) {
-    redirect("/admin/login");
-  }
+  if (!session) redirect("/admin/login");
+
+  const admin = await getPrisma().adminUser.findUnique({
+    where: { id: session.sub },
+    select: { id: true, email: true, name: true, role: true, isActive: true }
+  });
+  if (!admin?.isActive) redirect("/admin/login");
 
   return (
     <AdminShell
       initialAdmin={{
-        id: session.sub,
-        email: session.email,
-        name: session.name,
-        role: session.role,
-        permissions: getRolePermissions(session.role)
+        id: admin.id,
+        email: admin.email,
+        name: admin.name,
+        role: admin.role,
+        permissions: getRolePermissions(admin.role)
       }}
     />
   );

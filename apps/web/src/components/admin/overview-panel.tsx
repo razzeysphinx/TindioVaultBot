@@ -160,7 +160,7 @@ export function OverviewPanel({ data, onNavigate, canNavigate }: {
               <button
                 type="button"
                 onClick={() => onNavigate("orders")}
-                className="text-xs font-semibold text-accent hover:underline"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-end text-xs font-semibold text-accent hover:underline"
               >
                 View all
               </button>

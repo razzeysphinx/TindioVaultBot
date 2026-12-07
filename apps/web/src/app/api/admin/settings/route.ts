@@ -54,6 +54,13 @@ export async function PATCH(req: NextRequest) {
     const prisma = getPrisma();
     const current = await prisma.businessSetting.findUnique({ where: { id: "default" } });
 
+    if (body.termsText !== undefined && body.termsText !== current?.termsText) {
+      return jsonError(409, "TERMS_VERSION_REQUIRED", "Terms changes require a versioned publication and acceptance workflow.");
+    }
+    // Even an unchanged value should not be written back from a stale form.
+    const { termsText: _unchangedTermsText, ...settingsPatch } = body;
+    void _unchangedTermsText;
+
     const nextLiveSupplier =
       body.liveSupplierPurchasesEnabled ?? current?.liveSupplierPurchasesEnabled ?? false;
     const nextFx = body.supplierFxToUsd ?? Number(current?.supplierFxToUsd ?? 1);
@@ -115,7 +122,7 @@ export async function PATCH(req: NextRequest) {
     const updated = await prisma.businessSetting.update({
       where: { id: "default" },
       data: {
-        ...body,
+        ...settingsPatch,
         updatedByAdminId: auth.session.sub
       }
     });
@@ -127,7 +134,7 @@ export async function PATCH(req: NextRequest) {
       action: "BUSINESS_SETTINGS_UPDATED",
       targetType: "BusinessSetting",
       targetId: "default",
-      details: body
+      details: settingsPatch
     });
 
     return NextResponse.json({ ok: true, settings: updated });
