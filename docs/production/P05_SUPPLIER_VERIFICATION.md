@@ -26,6 +26,10 @@ Locally, `pnpm build:packages`, `pnpm lint`, `pnpm typecheck`, non-Redis Vitest 
 
 Written provider confirmation or authorized controlled sandbox evidence is still needed for wallet denomination/fees, `store_price` debit fallback, no-debit POST error semantics, idempotency replay scope/retention, same-second paging, atomic max-price control, historical key lookup and SKU resale licenses. P06 must provide a shared rolling API-key quota across web/bot/worker, Redis outage fail closed, account isolation, alert throttling and durable readiness metrics. Webhooks require replay-resistant staging proof. Live payments, purchases, webhooks and Telegram ledger access remain disabled; no merge, deployment or P06 work is part of this alignment.
 
+---
+
+## Pre-Probe Baseline History (Superseded by Final Contract Alignment Above)
+
 - **Branch:** `production/05-stock-lara-verification`
 - **Baseline:** `826b5d7cc4f917e2447413226efdde25d58825c0` (`826b5d7`, `production/04-versioned-terms`)
 - **Milestone Separation (Explicit Disclosure):**
