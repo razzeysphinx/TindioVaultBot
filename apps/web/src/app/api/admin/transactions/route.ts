@@ -9,7 +9,8 @@ export async function GET(req: NextRequest) {
   const transactions = await getPrisma().paymentTransaction.findMany({
     orderBy: { createdAt: "desc" },
     take: 100,
-    include: {
+    select: {
+      id: true, amountXtr: true, status: true, telegramPaymentChargeId: true, verifiedAt: true,
       order: {
         select: {
           orderNumber: true,
@@ -20,5 +21,5 @@ export async function GET(req: NextRequest) {
     }
   });
 
-  return NextResponse.json({ ok: true, transactions });
+  return NextResponse.json({ ok: true, transactions }, { headers: { "Cache-Control": "private, no-store" } });
 }

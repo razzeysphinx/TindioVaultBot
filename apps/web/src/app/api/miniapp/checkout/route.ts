@@ -8,7 +8,7 @@ import {
   isLivePaymentsEnabled
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { enforceRateLimit, jsonError, requireMiniAppUser } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, enforceRateLimit, jsonError, readBoundedJson, requireMiniAppUser } from "@/lib/server-auth";
 
 const checkoutSchema = z.object({
   items: z
@@ -45,7 +45,9 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = checkoutSchema.parse(await req.json().catch(() => ({})));
+    const rawBody = await readBoundedJson(req, 32 * 1024, { allowEmpty: true });
+    if (!rawBody.ok) return rawBody.error;
+    const body = checkoutSchema.parse(rawBody.data ?? {});
     let items = body.items;
     if (!items || items.length === 0) {
       const cart = await getCart(prisma, auth.user.id);
@@ -87,7 +89,7 @@ export async function POST(req: NextRequest) {
             quantity: i.quantity, unitPriceXtr: i.unitPriceXtr, lineTotalXtr: i.lineTotalXtr
           }))
         }
-      });
+      }, { headers: NO_STORE_HEADERS });
     }
 
     // Telegram Stars invoice requires exactly one combined price line
@@ -135,7 +137,7 @@ export async function POST(req: NextRequest) {
           quantity: i.quantity, unitPriceXtr: i.unitPriceXtr, lineTotalXtr: i.lineTotalXtr
         }))
       }
-    });
+    }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     if (err instanceof CheckoutValidationError) {
       return jsonError(400, err.code, err.message);

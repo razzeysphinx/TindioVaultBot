@@ -28,8 +28,15 @@ export async function GET(req: NextRequest) {
         : {})
     },
     orderBy: [{ resaleAuthorized: "desc" }, { createdAt: "desc" }],
-    include: { category: true }
+    select: {
+      id: true, sku: true, supplierProductId: true, supplierSource: true, title: true,
+      supplierCostDecimal: true, supplierStock: true, supplierStockUnlimited: true,
+      deliveryMode: true, supplierDeleted: true, lowStockThreshold: true, sellingPriceXtr: true,
+      markupType: true, markupPercentage: true, markupFixedXtr: true, resaleAuthorized: true,
+      isActive: true, isFeatured: true, authorizationNote: true,
+      category: { select: { id: true, name: true, slug: true } }
+    }
   });
 
-  return NextResponse.json({ ok: true, products });
+  return NextResponse.json({ ok: true, products }, { headers: { "Cache-Control": "private, no-store" } });
 }

@@ -9,11 +9,11 @@ import {
   verifyAdminPassword
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { enforceRateLimit, getClientIp, jsonError } from "@/lib/server-auth";
+import { enforceRateLimit, getClientIp, jsonError, readBoundedJson } from "@/lib/server-auth";
 
 const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(6)
+  email: z.string().email().max(254),
+  password: z.string().min(6).max(128)
 });
 
 export async function POST(req: NextRequest) {
@@ -22,7 +22,9 @@ export async function POST(req: NextRequest) {
   if (limited) return limited;
 
   try {
-    const body = loginSchema.parse(await req.json());
+    const rawBody = await readBoundedJson(req, 16 * 1024);
+    if (!rawBody.ok) return rawBody.error;
+    const body = loginSchema.parse(rawBody.data);
     const prisma = getPrisma();
     const env = getEnv();
 
@@ -81,6 +83,7 @@ export async function POST(req: NextRequest) {
       maxAge: 60 * 60 * 12
     });
 
+    res.headers.set("Cache-Control", "private, no-store");
     return res;
   } catch (err) {
     return jsonError(400, "LOGIN_ERROR", err instanceof Error ? err.message : "Invalid request");

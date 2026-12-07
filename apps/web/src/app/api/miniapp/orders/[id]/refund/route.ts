@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { requestOrderRefund } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { jsonError, requireMiniAppUser } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, jsonError, readBoundedJson, requireMiniAppUser } from "@/lib/server-auth";
 
 const refundSchema = z.object({
   reason: z.string().min(5).max(500)
@@ -17,13 +17,18 @@ export async function POST(
 
   try {
     const { id } = await context.params;
-    const body = refundSchema.parse(await req.json());
+    const rawBody = await readBoundedJson(req, 16 * 1024);
+    if (!rawBody.ok) return rawBody.error;
+    const body = refundSchema.parse(rawBody.data);
     const refund = await requestOrderRefund(getPrisma(), {
       orderId: id,
       userId: auth.user.id,
       reason: body.reason
     });
-    return NextResponse.json({ ok: true, refund });
+    return NextResponse.json(
+      { ok: true, refund: { id: refund.id, status: refund.status, requestedXtr: refund.requestedXtr } },
+      { headers: NO_STORE_HEADERS }
+    );
   } catch (err) {
     return jsonError(400, "REFUND_ERROR", err instanceof Error ? err.message : "Refund failed");
   }

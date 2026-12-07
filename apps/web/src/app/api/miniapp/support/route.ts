@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { createSupportTicket, listUserSupportTickets } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { enforceRateLimit, jsonError, requireMiniAppUser } from "@/lib/server-auth";
+import { enforceRateLimit, jsonError, readBoundedJson, requireMiniAppUser } from "@/lib/server-auth";
 
 const createTicketSchema = z.object({
   orderId: z.string().optional().nullable(),
@@ -31,7 +31,9 @@ export async function POST(req: NextRequest) {
   if (limited) return limited;
 
   try {
-    const body = createTicketSchema.parse(await req.json());
+    const rawBody = await readBoundedJson(req, 32 * 1024);
+    if (!rawBody.ok) return rawBody.error;
+    const body = createTicketSchema.parse(rawBody.data);
     const ticket = await createSupportTicket(getPrisma(), {
       userId: auth.user.id,
       orderId: body.orderId ?? null,

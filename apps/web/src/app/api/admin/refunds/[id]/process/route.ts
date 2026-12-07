@@ -7,7 +7,7 @@ import {
   processRefundRequest
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { jsonError, requireAdminSession } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, jsonError, readBoundedJson, requireAdminSession } from "@/lib/server-auth";
 
 const processSchema = z.object({
   approve: z.boolean(),
@@ -24,7 +24,9 @@ export async function POST(
 
   try {
     const { id } = await context.params;
-    const body = processSchema.parse(await req.json());
+    const rawBody = await readBoundedJson(req, 16 * 1024);
+    if (!rawBody.ok) return rawBody.error;
+    const body = processSchema.parse(rawBody.data);
     const prisma = getPrisma();
     const env = getEnv();
     // Refunds must stay operational whenever ENABLE_LIVE_PAYMENTS is configured, even if new sales are paused
@@ -57,7 +59,15 @@ export async function POST(
       }
     });
 
-    return NextResponse.json({ ok: true, refund: updated });
+    return NextResponse.json({
+      ok: true,
+      refund: {
+        id: updated.id,
+        status: updated.status,
+        requestedXtr: updated.requestedXtr,
+        processedAt: updated.processedAt
+      }
+    }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     if (err instanceof ForbiddenError) {
       return jsonError(403, "FORBIDDEN", err.message);

@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { recordAuditLog } from "@tindiovault/core";
 import { getPrisma, hashAdminPassword } from "@tindiovault/db";
-import { jsonError, requireAdminSession } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, jsonError, readBoundedJson, requireAdminSession } from "@/lib/server-auth";
 
 export async function GET(req: NextRequest) {
   const auth = await requireAdminSession(req, "admin_users:manage");
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
     }
   });
 
-  return NextResponse.json({ ok: true, users });
+  return NextResponse.json({ ok: true, users }, { headers: NO_STORE_HEADERS });
 }
 
 const createAdminSchema = z.object({
@@ -36,7 +36,9 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
 
   try {
-    const body = createAdminSchema.parse(await req.json());
+    const rawBody = await readBoundedJson(req, 32 * 1024);
+    if (!rawBody.ok) return rawBody.error;
+    const body = createAdminSchema.parse(rawBody.data);
     const prisma = getPrisma();
     const created = await prisma.adminUser.create({
       data: {
@@ -59,7 +61,7 @@ export async function POST(req: NextRequest) {
       details: { email: created.email, role: created.role }
     });
 
-    return NextResponse.json({ ok: true, user: created });
+    return NextResponse.json({ ok: true, user: created }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     return jsonError(400, "ADMIN_CREATE_ERROR", err instanceof Error ? err.message : "Failed");
   }
@@ -76,8 +78,35 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return auth.error;
 
   try {
-    const body = patchAdminSchema.parse(await req.json());
+    const rawBody = await readBoundedJson(req, 16 * 1024);
+    if (!rawBody.ok) return rawBody.error;
+    const body = patchAdminSchema.parse(rawBody.data);
     const prisma = getPrisma();
+    const existing = await prisma.adminUser.findUnique({
+      where: { id: body.userId },
+      select: { id: true, role: true, isActive: true }
+    });
+    if (!existing) {
+      return jsonError(404, "ADMIN_USER_NOT_FOUND", "Admin operator not found");
+    }
+    if (
+      body.userId === auth.session.sub &&
+      (body.isActive === false || (body.role !== undefined && body.role !== existing.role))
+    ) {
+      return jsonError(409, "SELF_MODIFICATION_BLOCKED", "Operators cannot disable or change their own role");
+    }
+    if (
+      existing.role === "SUPER_ADMIN" &&
+      existing.isActive &&
+      (body.isActive === false || (body.role !== undefined && body.role !== "SUPER_ADMIN"))
+    ) {
+      const remainingSuperAdmins = await prisma.adminUser.count({
+        where: { role: "SUPER_ADMIN", isActive: true, id: { not: existing.id } }
+      });
+      if (remainingSuperAdmins === 0) {
+        return jsonError(409, "LAST_SUPER_ADMIN_REQUIRED", "At least one active SUPER_ADMIN operator must remain");
+      }
+    }
     const updated = await prisma.adminUser.update({
       where: { id: body.userId },
       data: {
@@ -97,7 +126,7 @@ export async function PATCH(req: NextRequest) {
       details: { role: updated.role, isActive: updated.isActive }
     });
 
-    return NextResponse.json({ ok: true, user: updated });
+    return NextResponse.json({ ok: true, user: updated }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     return jsonError(400, "ADMIN_UPDATE_ERROR", err instanceof Error ? err.message : "Failed");
   }

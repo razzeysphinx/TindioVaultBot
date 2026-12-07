@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { recordAuditLog } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { jsonError, requireAdminSession } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, jsonError, readBoundedJson, requireAdminSession } from "@/lib/server-auth";
 
 const categorySchema = z.object({
   id: z.string().optional(),
@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
     include: { _count: { select: { products: true } } }
   });
 
-  return NextResponse.json({ ok: true, categories });
+  return NextResponse.json({ ok: true, categories }, { headers: NO_STORE_HEADERS });
 }
 
 export async function POST(req: NextRequest) {
@@ -31,7 +31,9 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
 
   try {
-    const body = categorySchema.parse(await req.json());
+    const rawBody = await readBoundedJson(req, 16 * 1024);
+    if (!rawBody.ok) return rawBody.error;
+    const body = categorySchema.parse(rawBody.data);
     const prisma = getPrisma();
     const category = body.id
       ? await prisma.category.update({
@@ -66,7 +68,7 @@ export async function POST(req: NextRequest) {
       details: { slug: category.slug, name: category.name }
     });
 
-    return NextResponse.json({ ok: true, category });
+    return NextResponse.json({ ok: true, category }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     return jsonError(400, "CATEGORY_ERROR", err instanceof Error ? err.message : "Invalid category");
   }

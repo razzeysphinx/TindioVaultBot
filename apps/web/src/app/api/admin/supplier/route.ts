@@ -8,7 +8,7 @@ import {
   syncCatalogFromSupplier
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { jsonError, requireAdminSession } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, jsonError, readBoundedJson, requireAdminSession } from "@/lib/server-auth";
 
 export async function GET(req: NextRequest) {
   const auth = await requireAdminSession(req, "supplier:read");
@@ -28,7 +28,10 @@ export async function GET(req: NextRequest) {
     uncertainCount
   ] = await Promise.all([
     adapter.getBalance().catch(() => null),
-    prisma.supplierSyncLog.findMany({ orderBy: { startedAt: "desc" }, take: 15 }),
+    prisma.supplierSyncLog.findMany({ orderBy: { startedAt: "desc" }, take: 15,
+      select: { id: true, adapterMode: true, status: true, productsSynced: true,
+        productsCreated: true, productsUpdated: true, startedAt: true, finishedAt: true }
+    }),
     prisma.supplierSyncCursor.findUnique({ where: { id: "stock-lara" } }),
     prisma.workerHeartbeat.findUnique({ where: { id: "worker-primary" } }),
     prisma.businessSetting.findUnique({ where: { id: "default" } }),
@@ -38,7 +41,7 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({
     ok: true,
-    health: adapter.getHealth(),
+    health: { ...adapter.getHealth(), lastError: null },
     balance,
     syncLogs,
     syncCursor: cursorRow
@@ -66,7 +69,7 @@ export async function GET(req: NextRequest) {
         env.ENABLE_LIVE_SUPPLIER_PURCHASES && settings?.liveSupplierPurchasesEnabled
       )
     }
-  });
+  }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 const actionSchema = z.object({
@@ -89,7 +92,9 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
 
   try {
-    const parsed = actionSchema.safeParse(await req.json().catch(() => null));
+    const rawBody = await readBoundedJson(req, 16 * 1024, { allowEmpty: true });
+    if (!rawBody.ok) return rawBody.error;
+    const parsed = actionSchema.safeParse(rawBody.data ?? null);
     if (!parsed.success) return jsonError(400, "INVALID_SUPPLIER_ACTION", "Choose a valid supplier action.");
     const body = parsed.data;
     const adapter = createSupplierAdapter();
@@ -107,7 +112,7 @@ export async function POST(req: NextRequest) {
         targetId: adapter.mode,
         details: { ok: result.ok }
       });
-      return NextResponse.json({ ok: result.ok, connection: result });
+      return NextResponse.json({ ok: result.ok, connection: result }, { headers: NO_STORE_HEADERS });
     }
 
     if (body.action === "pause_sales") {
@@ -123,7 +128,7 @@ export async function POST(req: NextRequest) {
         targetType: "BusinessSetting",
         targetId: "default"
       });
-      return NextResponse.json({ ok: true, paused: true });
+      return NextResponse.json({ ok: true, paused: true }, { headers: NO_STORE_HEADERS });
     }
 
     if (body.action === "set_mock_fault_mode") {
@@ -131,7 +136,7 @@ export async function POST(req: NextRequest) {
         return jsonError(400, "MOCK_ONLY", "Fault simulation is only available in mock non-prod mode");
       }
       adapter.setFaultMode(body.faultMode ?? "normal");
-      return NextResponse.json({ ok: true, faultMode: body.faultMode ?? "normal" });
+      return NextResponse.json({ ok: true, faultMode: body.faultMode ?? "normal" }, { headers: NO_STORE_HEADERS });
     }
 
     // In live/BullMQ mode enqueue onto serialized supplier sync queue; keep direct sync in mock mode
@@ -142,7 +147,7 @@ export async function POST(req: NextRequest) {
         ok: true,
         queued: true,
         message: "Live catalog sync queued onto serialized supplier worker"
-      });
+      }, { headers: NO_STORE_HEADERS });
     }
 
     const result = await syncCatalogFromSupplier(prisma, adapter, {
@@ -150,7 +155,7 @@ export async function POST(req: NextRequest) {
       actorId: auth.session.sub,
       actorRole: auth.session.role
     });
-    return NextResponse.json({ ok: true, result });
+    return NextResponse.json({ ok: true, result }, { headers: NO_STORE_HEADERS });
   } catch {
     return jsonError(502, "SUPPLIER_ERROR", "Supplier request failed; see sanitized operational logs");
   }

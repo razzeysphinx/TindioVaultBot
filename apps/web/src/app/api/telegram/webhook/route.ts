@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { createTelegramBot } from "@tindiovault/bot";
 import { getEnv, redactString } from "@tindiovault/core";
+import { readBoundedJson, jsonError } from "@/lib/server-auth";
 
 let cachedWebhookBot: ReturnType<typeof createTelegramBot> | null = null;
 let cachedWebhookInit: Promise<void> | null = null;
@@ -23,13 +24,24 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const update = await req.json();
+    const rawBody = await readBoundedJson(req, 512 * 1024);
+    if (!rawBody.ok) return rawBody.error;
+    if (
+      !rawBody.data ||
+      typeof rawBody.data !== "object" ||
+      Array.isArray(rawBody.data) ||
+      typeof (rawBody.data as { update_id?: unknown }).update_id !== "number"
+    ) {
+      return jsonError(400, "INVALID_UPDATE", "Invalid Telegram update payload");
+    }
     if (!cachedWebhookBot) {
       cachedWebhookBot = createTelegramBot();
       cachedWebhookInit = cachedWebhookBot.init();
     }
     await cachedWebhookInit;
-    await cachedWebhookBot.handleUpdate(update);
+    await cachedWebhookBot.handleUpdate(
+      rawBody.data as Parameters<NonNullable<typeof cachedWebhookBot>["handleUpdate"]>[0]
+    );
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error(

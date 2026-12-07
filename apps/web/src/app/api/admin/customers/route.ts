@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { recordAuditLog } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { jsonError, requireAdminSession } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, jsonError, readBoundedJson, requireAdminSession } from "@/lib/server-auth";
 
 export async function GET(req: NextRequest) {
   const auth = await requireAdminSession(req, "customers:read");
@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
       ordersCount: c.orders.length,
       totalSpentXtr: c.orders.reduce((s, o) => s + o.totalXtr, 0)
     }))
-  });
+  }, { headers: NO_STORE_HEADERS });
 }
 
 const blockSchema = z.object({
@@ -58,14 +58,17 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return auth.error;
 
   try {
-    const body = blockSchema.parse(await req.json());
+    const rawBody = await readBoundedJson(req, 16 * 1024);
+    if (!rawBody.ok) return rawBody.error;
+    const body = blockSchema.parse(rawBody.data);
     const prisma = getPrisma();
     const updated = await prisma.user.update({
       where: { id: body.userId },
       data: {
         isBlocked: body.isBlocked,
         blockReason: body.isBlocked ? (body.blockReason ?? "Suspended by admin") : null
-      }
+      },
+      select: { id: true, telegramId: true, isBlocked: true, blockReason: true }
     });
 
     await recordAuditLog(prisma, {
@@ -78,7 +81,7 @@ export async function PATCH(req: NextRequest) {
       details: { telegramId: updated.telegramId, blockReason: updated.blockReason }
     });
 
-    return NextResponse.json({ ok: true, customer: updated });
+    return NextResponse.json({ ok: true, customer: updated }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     return jsonError(400, "CUSTOMER_ERROR", err instanceof Error ? err.message : "Update failed");
   }

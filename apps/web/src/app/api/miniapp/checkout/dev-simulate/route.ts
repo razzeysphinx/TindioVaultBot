@@ -8,7 +8,7 @@ import {
   simulateDevPaymentForOrder
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { jsonError, requireMiniAppUser } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, jsonError, readBoundedJson, requireMiniAppUser } from "@/lib/server-auth";
 
 const bodySchema = z.object({
   orderId: z.string().min(1)
@@ -19,9 +19,24 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
 
   try {
-    const body = bodySchema.parse(await req.json());
-    const prisma = getPrisma();
     const env = getEnv();
+    if (
+      env.NODE_ENV === "production" ||
+      env.ENABLE_LIVE_PAYMENTS ||
+      env.ENABLE_LIVE_SUPPLIER_PURCHASES ||
+      env.SUPPLIER_ADAPTER_MODE !== "mock"
+    ) {
+      return jsonError(
+        403,
+        "DEV_SIM_DISABLED",
+        "Simulated payment is strictly disabled outside mock non-production environments"
+      );
+    }
+
+    const rawBody = await readBoundedJson(req, 16 * 1024);
+    if (!rawBody.ok) return rawBody.error;
+    const body = bodySchema.parse(rawBody.data);
+    const prisma = getPrisma();
 
     const payment = await simulateDevPaymentForOrder(prisma, {
       orderId: body.orderId,
@@ -38,8 +53,26 @@ export async function POST(req: NextRequest) {
 
     const updatedOrder = await prisma.order.findUnique({
       where: { id: payment.orderId },
-      include: {
-        items: true,
+      select: {
+        id: true,
+        orderNumber: true,
+        status: true,
+        source: true,
+        totalXtr: true,
+        createdAt: true,
+        paidAt: true,
+        fulfilledAt: true,
+        items: {
+          select: {
+            id: true,
+            productTitleSnapshot: true,
+            skuSnapshot: true,
+            deliveryModeSnapshot: true,
+            quantity: true,
+            unitPriceXtr: true,
+            lineTotalXtr: true
+          }
+        },
         delivery: {
           select: { id: true, deliverySummary: true, deliveredAt: true }
         }
@@ -50,7 +83,7 @@ export async function POST(req: NextRequest) {
       ok: true,
       alreadyProcessed: payment.alreadyProcessed,
       order: updatedOrder
-    });
+    }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     if (err instanceof PaymentVerificationError) {
       return jsonError(400, err.code, err.message);

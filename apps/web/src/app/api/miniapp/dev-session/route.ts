@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getEnv, signTelegramInitDataForTest } from "@tindiovault/core";
-import { enforceRateLimit, getClientIp, jsonError } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, enforceRateLimit, getClientIp, jsonError, readBoundedJson } from "@/lib/server-auth";
 
 /**
  * Generates a cryptographically valid Telegram initData string ONLY in non-production
@@ -15,7 +15,9 @@ export async function POST(req: NextRequest) {
   const limited = await enforceRateLimit(`dev_session:${getClientIp(req)}`, 30, 60_000);
   if (limited) return limited;
 
-  const body = (await req.json().catch(() => ({}))) as {
+  const rawBody = await readBoundedJson<Record<string, unknown>>(req, 16 * 1024, { allowEmpty: true });
+  if (!rawBody.ok) return rawBody.error;
+  const body = (rawBody.data && typeof rawBody.data === "object" && !Array.isArray(rawBody.data) ? rawBody.data : {}) as {
     telegramId?: string;
     username?: string;
     firstName?: string;
@@ -31,5 +33,5 @@ export async function POST(req: NextRequest) {
     env.BOT_TOKEN
   );
 
-  return NextResponse.json({ ok: true, initData });
+  return NextResponse.json({ ok: true, initData }, { headers: NO_STORE_HEADERS });
 }

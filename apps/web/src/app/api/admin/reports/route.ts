@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { generateBusinessReport, getDashboardAnalytics } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { requireAdminSession } from "@/lib/server-auth";
+import { readBoundedJson, requireAdminSession } from "@/lib/server-auth";
 
 function boundedDays(value: unknown): number {
   const n = typeof value === "number" ? value : typeof value === "string" && /^\d+$/.test(value) ? Number(value) : 30;
@@ -82,7 +82,9 @@ export async function POST(req: NextRequest) {
   const auth = await requireAdminSession(req, "reports:read");
   if (auth.error) return auth.error;
 
-  const raw: unknown = await req.json().catch(() => null);
+  const rawBody = await readBoundedJson(req, 8 * 1024, { allowEmpty: true });
+  if (!rawBody.ok) return rawBody.error;
+  const raw: unknown = rawBody.data ?? null;
   const body = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as { periodDays?: unknown }) : {};
   const report = await generateBusinessReport(getPrisma(), {
     periodType: "MANUAL",

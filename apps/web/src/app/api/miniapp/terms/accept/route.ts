@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { acceptUserTerms } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { requireMiniAppUser } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, requireMiniAppUser } from "@/lib/server-auth";
 
 export async function POST(req: NextRequest) {
   const auth = await requireMiniAppUser(req);
@@ -11,5 +11,5 @@ export async function POST(req: NextRequest) {
     ok: true,
     acceptedTermsAt: user.acceptedTermsAt,
     acceptedTermsVersion: user.acceptedTermsVersion
-  });
+  }, { headers: NO_STORE_HEADERS });
 }

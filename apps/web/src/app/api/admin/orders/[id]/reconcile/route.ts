@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createSupplierAdapter, getEnv, reconcileOrderWithSupplier } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { jsonError, requireAdminSession } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, jsonError, requireAdminSession } from "@/lib/server-auth";
 
 export async function POST(
   req: NextRequest,
@@ -30,11 +30,11 @@ export async function POST(
           reconciled: false,
           message: "No supplier reference provided; review directly in supplier portal."
         }
-      });
+      }, { headers: NO_STORE_HEADERS });
     }
 
     const result = await reconcileOrderWithSupplier(prisma, createSupplierAdapter(), id);
-    return NextResponse.json({ ok: true, result });
+    return NextResponse.json({ ok: true, result }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     return jsonError(
       400,

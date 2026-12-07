@@ -9,6 +9,7 @@ import {
   syncCatalogFromSupplier
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
+import { readBoundedText } from "@/lib/server-auth";
 
 const mockWebhookSchema = z.object({
   supplierOrderId: z.string().optional(),
@@ -28,7 +29,9 @@ const liveWebhookSchema = z.object({
 export async function POST(req: NextRequest) {
   const env = getEnv();
   const adapter = createSupplierAdapter();
-  const rawBody = await req.text();
+  const rawRead = await readBoundedText(req, 256 * 1024);
+  if (!rawRead.ok) return rawRead.error;
+  const rawBody = rawRead.text;
 
   if (env.SUPPLIER_ADAPTER_MODE === "http") {
     if (!env.SUPPLIER_API_DOCS_VERIFIED || !env.SUPPLIER_LIVE_CONTRACT_CONFIRMED) {

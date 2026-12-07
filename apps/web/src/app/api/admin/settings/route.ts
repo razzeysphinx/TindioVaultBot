@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getEnv, recordAuditLog } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { jsonError, requireAdminSession } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, jsonError, readBoundedJson, requireAdminSession } from "@/lib/server-auth";
 
 export async function GET(req: NextRequest) {
   const auth = await requireAdminSession(req, "dashboard:read");
@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
       supplierCurrency: env.SUPPLIER_CURRENCY || "UNCONFIRMED",
       queueMode: env.QUEUE_MODE
     }
-  });
+  }, { headers: NO_STORE_HEADERS });
 }
 
 const updateSettingsSchema = z.object({
@@ -49,7 +49,9 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return auth.error;
 
   try {
-    const body = updateSettingsSchema.parse(await req.json());
+    const rawBody = await readBoundedJson(req, 32 * 1024);
+    if (!rawBody.ok) return rawBody.error;
+    const body = updateSettingsSchema.parse(rawBody.data);
     const env = getEnv();
     const prisma = getPrisma();
     const current = await prisma.businessSetting.findUnique({ where: { id: "default" } });
@@ -137,7 +139,7 @@ export async function PATCH(req: NextRequest) {
       details: settingsPatch
     });
 
-    return NextResponse.json({ ok: true, settings: updated });
+    return NextResponse.json({ ok: true, settings: updated }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     return jsonError(400, "SETTINGS_ERROR", err instanceof Error ? err.message : "Invalid settings");
   }

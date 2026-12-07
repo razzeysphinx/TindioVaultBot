@@ -8,8 +8,10 @@ export async function GET(req: NextRequest) {
 
   const logs = await getPrisma().auditLog.findMany({
     orderBy: { createdAt: "desc" },
-    take: 150
+    take: 150,
+    select: { id: true, actorType: true, actorId: true, actorRole: true, action: true,
+      targetType: true, targetId: true, createdAt: true }
   });
 
-  return NextResponse.json({ ok: true, logs });
+  return NextResponse.json({ ok: true, logs }, { headers: { "Cache-Control": "private, no-store" } });
 }

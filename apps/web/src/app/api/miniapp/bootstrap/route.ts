@@ -7,7 +7,7 @@ import {
   listPublicProducts
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { requireMiniAppUser } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, requireMiniAppUser } from "@/lib/server-auth";
 
 export async function GET(req: NextRequest) {
   const auth = await requireMiniAppUser(req);
@@ -59,5 +59,5 @@ export async function GET(req: NextRequest) {
     featuredProducts: featured.items,
     products: catalog.items,
     cart
-  });
+  }, { headers: NO_STORE_HEADERS });
 }

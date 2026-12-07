@@ -16,11 +16,81 @@ import {
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
 
+export const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
+
 export function jsonError(status: number, code: string, message: string) {
   return NextResponse.json(
     { ok: false, error: { code, message: redactString(message) } },
-    { status, headers: { "Cache-Control": "private, no-store" } }
+    { status, headers: NO_STORE_HEADERS }
   );
+}
+
+export async function readBoundedText(
+  req: NextRequest,
+  maxBytes = 64 * 1024
+): Promise<{ ok: true; text: string } | { ok: false; error: NextResponse }> {
+  const headerLength = req.headers.get("content-length");
+  if (headerLength !== null) {
+    const declared = Number(headerLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return { ok: false, error: jsonError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds size limit") };
+    }
+  }
+
+  if (!req.body) {
+    return { ok: true, text: "" };
+  }
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, error: jsonError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds size limit") };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, error: jsonError(400, "INVALID_BODY", "Unable to read request body") };
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return { ok: true, text: new TextDecoder("utf-8", { fatal: false }).decode(merged) };
+}
+
+export async function readBoundedJson<T = unknown>(
+  req: NextRequest,
+  maxBytes = 64 * 1024,
+  options?: { allowEmpty?: boolean }
+): Promise<{ ok: true; data: T } | { ok: false; error: NextResponse }> {
+  const raw = await readBoundedText(req, maxBytes);
+  if (!raw.ok) return raw;
+
+  if (!raw.text.trim()) {
+    if (options?.allowEmpty) {
+      return { ok: true, data: undefined as T };
+    }
+    return { ok: false, error: jsonError(400, "INVALID_JSON", "Request body cannot be empty") };
+  }
+
+  try {
+    return { ok: true, data: JSON.parse(raw.text) as T };
+  } catch {
+    return { ok: false, error: jsonError(400, "INVALID_JSON", "Malformed JSON request body") };
+  }
 }
 
 export async function enforceRateLimit(

@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getRolePermissions } from "@tindiovault/core";
-import { requireAdminSession } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, requireAdminSession } from "@/lib/server-auth";
 
 export async function GET(req: NextRequest) {
   const auth = await requireAdminSession(req, "dashboard:read");
@@ -15,5 +15,5 @@ export async function GET(req: NextRequest) {
       role: auth.session.role,
       permissions: getRolePermissions(auth.session.role)
     }
-  });
+  }, { headers: NO_STORE_HEADERS });
 }

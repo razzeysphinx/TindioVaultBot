@@ -9,11 +9,12 @@ export async function GET(req: NextRequest) {
   const refunds = await getPrisma().refundRequest.findMany({
     orderBy: { createdAt: "desc" },
     take: 100,
-    include: {
+    select: {
+      id: true, status: true, requestedXtr: true, reason: true, externalRefundError: true, createdAt: true,
       user: { select: { telegramId: true, username: true, firstName: true } },
       order: { select: { orderNumber: true, status: true, totalXtr: true } }
     }
   });
 
-  return NextResponse.json({ ok: true, refunds });
+  return NextResponse.json({ ok: true, refunds }, { headers: { "Cache-Control": "private, no-store" } });
 }
