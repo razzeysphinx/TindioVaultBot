@@ -35,7 +35,9 @@ export function PendingCheckoutCard({
           ? "Several unresolved orders need support review."
           : order.paymentPending
             ? "Payment approval is awaiting confirmation. Do not pay again."
-            : "An unpaid invoice already exists. Review it before continuing or abandon it to change your purchase."}
+            : order.termsOutdated
+              ? "Terms changed. Abandon this unpaid invoice, review the new terms, then start a new purchase."
+              : "An unpaid invoice already exists. Review it before continuing or abandon it to change your purchase."}
       </p>
       <div className="space-y-2">
         {order.items.map((item) => (
@@ -51,7 +53,7 @@ export function PendingCheckoutCard({
       <div className="flex flex-wrap gap-2">
         {order.canResume && (
           <>
-            <Button disabled={busy || !canPay} onClick={onResume}>
+            <Button disabled={busy || !canPay || Boolean(order.termsOutdated)} onClick={onResume}>
               Resume checkout
             </Button>
             <Button variant="outline" disabled={busy} onClick={onAbandon}>

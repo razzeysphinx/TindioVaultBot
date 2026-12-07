@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import {
   CheckoutValidationError,
+  TermsError,
   abandonUnapprovedCheckout,
   createCheckoutOrder,
   getCart,
@@ -61,17 +62,6 @@ export async function POST(req: NextRequest) {
 
   const prisma = getPrisma();
   const env = getEnv();
-  const settings = await prisma.businessSetting.findUnique({
-    where: { id: "default" },
-    select: { termsVersion: true }
-  });
-
-  if (
-    !auth.user.acceptedTermsAt ||
-    (settings?.termsVersion && auth.user.acceptedTermsVersion !== settings.termsVersion)
-  ) {
-    return jsonError(400, "TERMS_NOT_ACCEPTED", "Accept current Terms & Conditions before checkout");
-  }
 
   try {
     const rawBody = await readBoundedJson(req, 32 * 1024, { allowEmpty: true });
@@ -172,6 +162,9 @@ export async function POST(req: NextRequest) {
       }
     }, { headers: NO_STORE_HEADERS });
   } catch (err) {
+    if (err instanceof TermsError) {
+      return jsonError(err.code === "TERMS_NOT_ACCEPTED" ? 400 : 409, err.code, err.message);
+    }
     if (err instanceof CheckoutValidationError) {
       const status = ["PENDING_CHECKOUT_EXISTS", "PAYMENT_PENDING", "CHECKOUT_REVIEW_REQUIRED", "IDEMPOTENCY_CONFLICT"].includes(err.code)
         ? 409

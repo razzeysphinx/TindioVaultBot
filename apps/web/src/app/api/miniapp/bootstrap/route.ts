@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import {
+  TermsError,
   getCart,
+  getCurrentTermsState,
   getEnv,
   getPendingCheckout,
   isLivePaymentsEnabled,
@@ -8,7 +10,7 @@ import {
   listPublicProducts
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { NO_STORE_HEADERS, requireMiniAppUser } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, jsonError, requireMiniAppUser } from "@/lib/server-auth";
 
 export async function GET(req: NextRequest) {
   const auth = await requireMiniAppUser(req);
@@ -16,6 +18,16 @@ export async function GET(req: NextRequest) {
 
   const prisma = getPrisma();
   const env = getEnv();
+
+  let terms: Awaited<ReturnType<typeof getCurrentTermsState>>;
+  try {
+    terms = await getCurrentTermsState(prisma, auth.user.id);
+  } catch (err) {
+    if (err instanceof TermsError) {
+      return jsonError(503, err.code, "Current terms are unavailable. Contact support.");
+    }
+    throw err;
+  }
 
   const [settings, categories, featured, catalog, cart, livePaymentsEnabled, pendingCheckout] = await Promise.all([
     prisma.businessSetting.findUnique({ where: { id: "default" } }),
@@ -27,10 +39,6 @@ export async function GET(req: NextRequest) {
     getPendingCheckout(prisma, auth.user.id)
   ]);
 
-  const termsAcceptedCurrent =
-    Boolean(auth.user.acceptedTermsAt) &&
-    (!settings?.termsVersion || auth.user.acceptedTermsVersion === settings.termsVersion);
-
   return NextResponse.json({
     ok: true,
     user: {
@@ -39,14 +47,15 @@ export async function GET(req: NextRequest) {
       username: auth.user.username,
       firstName: auth.user.firstName,
       lastName: auth.user.lastName,
-      acceptedTermsAt: termsAcceptedCurrent ? auth.user.acceptedTermsAt : null,
-      acceptedTermsVersion: auth.user.acceptedTermsVersion
+      acceptedTermsAt: terms.acceptance?.acceptedAt ?? null,
+      acceptedTermsVersion: terms.acceptance ? terms.revision.version : null
     },
     brand: {
       name: settings?.brandName ?? env.APP_BRAND_NAME,
       supportHandle: settings?.supportHandle ?? env.APP_SUPPORT_HANDLE,
-      termsVersion: settings?.termsVersion ?? "2026-12-02",
-      termsText: settings?.termsText ?? ""
+      termsRevisionId: terms.revision.id,
+      termsVersion: terms.revision.version,
+      termsText: terms.revision.text
     },
     flags: {
       livePaymentsEnabled,

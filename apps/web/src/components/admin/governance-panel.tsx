@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { formatUsd, formatXtr } from "@/lib/utils";
 import { PanelStatus, readAdmin, requireList, useAdminActions, useAdminRead } from "./admin-panel-state";
+import { TermsPublication } from "./terms-publication";
 
 export function GovernancePanel({
   mode,
@@ -559,8 +560,10 @@ export function GovernancePanel({
     );
   }
 
-  return wrapPanel(
-    <Card className="min-w-0">
+  return (
+    <div className="min-w-0 space-y-6">
+      {wrapPanel(
+        <Card className="min-w-0">
       <CardHeader className="flex-wrap">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-ink">Business Settings &amp; Safety Gates</h2>
@@ -739,6 +742,9 @@ export function GovernancePanel({
         )}
       </CardContent>
     </Card>
+      )}
+      {settingsForm && canWriteSettings && <TermsPublication onPublished={() => void load()} />}
+    </div>
   );
 }
 

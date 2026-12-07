@@ -68,6 +68,8 @@ export interface MiniAppOrder {
   createdAt: string;
   paidAt: string | null;
   fulfilledAt: string | null;
+  acceptedTermsVersion?: string | null;
+  termsEvidenceRecorded?: boolean;
   items: Array<{
     id: string;
     productTitleSnapshot: string;
@@ -110,6 +112,7 @@ export interface PendingCheckout {
   totalXtr: number;
   expiresAt: string | null;
   paymentPending: boolean;
+  termsOutdated?: boolean;
   multiple: boolean;
   canResume: boolean;
   items: Array<{
@@ -133,6 +136,7 @@ export interface MiniAppBootstrap {
   brand: {
     name: string;
     supportHandle: string;
+    termsRevisionId: string;
     termsVersion: string;
     termsText: string;
   };

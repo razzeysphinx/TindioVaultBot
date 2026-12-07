@@ -65,7 +65,7 @@ export function CartScreen({ cart, bootstrap, busy, checkoutHeld, hasPendingChec
             {!accepted && <div className="space-y-2 rounded-lg border border-hairline p-3">
               <h3 className="text-sm font-semibold">Terms &amp; Conditions</h3><p className="text-xs text-ink-secondary">Version {bootstrap.brand.termsVersion}</p>
               <div className="max-h-48 overflow-y-auto whitespace-pre-wrap text-sm text-ink-secondary [overflow-wrap:anywhere]" tabIndex={0} aria-label="Current terms">{bootstrap.brand.termsText || "The current terms are unavailable. Refresh the store or contact support before accepting."}</div>
-              <Button variant="outline" disabled={busy || checkoutHeld || !bootstrap.brand.termsText.trim()} onClick={onAccept}>Accept Terms</Button>
+              <Button variant="outline" disabled={busy || checkoutHeld || !bootstrap.brand.termsText.trim() || !bootstrap.brand.termsRevisionId} onClick={onAccept}>Accept Terms</Button>
             </div>}
             {!canCheckout && <p role="status" className="text-sm text-ink-secondary">Checkout is currently paused. No payment is requested.</p>}
             {bootstrap.flags.canDevSimulatePayment && <p className="text-xs text-stars">Development preview — no real payment.</p>}

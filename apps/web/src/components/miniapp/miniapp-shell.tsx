@@ -56,7 +56,7 @@ export function MiniAppShell() {
   const [showProfileModal, setShowProfileModal] = React.useState(false);
   const [banner, setBanner] = React.useState<{ type: "success" | "error"; text: string } | null>(null);
   const { loading, error, retryConnection, refreshError, refreshCore, apiFetch,
-    bootstrap, setBootstrap, cart, setCart,
+    bootstrap, cart, setCart,
     orders, ordersStatus, refreshOrders, tickets, ticketsStatus, refreshTickets, loadAllData } = useMiniAppData(tab, showProfileModal);
   const pendingCheckout = bootstrap?.pendingCheckout ?? null;
 
@@ -138,18 +138,27 @@ export function MiniAppShell() {
   }
 
   async function handleAcceptTerms() {
-    if (mutationLock.current || busyAction || heldOrder || !bootstrap?.brand.termsText.trim()) return;
+    const revisionId = bootstrap?.brand.termsRevisionId;
+    if (mutationLock.current || busyAction || heldOrder || !bootstrap?.brand.termsText.trim() || !revisionId) return;
     mutationLock.current = true;
     setBusyAction("terms");
     try {
-      const res = await apiFetch<{ acceptedTermsAt: string; acceptedTermsVersion: string }>("/api/miniapp/terms/accept", {
-        method: "POST"
-      });
-      setBootstrap((prev) =>
-        prev ? { ...prev, user: { ...prev.user, acceptedTermsAt: res.acceptedTermsAt, acceptedTermsVersion: res.acceptedTermsVersion } } : prev
+      const res = await apiFetch<{ acceptedTermsAt: string; acceptedTermsVersion: string; revisionId: string }>(
+        "/api/miniapp/terms/accept",
+        {
+          method: "POST",
+          body: JSON.stringify({ revisionId })
+        }
       );
+      if (res.revisionId !== revisionId) {
+        await refreshCore();
+        setBanner({ type: "error", text: "Terms have changed. Review the new version before accepting." });
+        return;
+      }
+      await refreshCore();
       setBanner({ type: "success", text: "Terms & Conditions accepted" });
     } catch (err) {
+      await refreshCore();
       setBanner({ type: "error", text: err instanceof Error ? err.message : "Failed" });
     } finally {
       mutationLock.current = false;
@@ -201,12 +210,14 @@ export function MiniAppShell() {
     recovery?: CheckoutReview
   ) {
     if (mutationLock.current || busyAction || heldOrder || !bootstrap?.user.acceptedTermsAt || bootstrap.user.acceptedTermsVersion !== bootstrap.brand.termsVersion || pendingPreviewOrder) return;
-    if (recovery && pendingCheckout && !pendingCheckout.canResume) {
+    if (recovery && pendingCheckout && (!pendingCheckout.canResume || pendingCheckout.termsOutdated)) {
       setBanner({
         type: "error",
         text: pendingCheckout.multiple
           ? "Several unresolved orders need support review before continuing."
-          : "Payment approval is awaiting confirmation. Do not pay again."
+          : pendingCheckout.termsOutdated
+            ? "Terms changed. Abandon this unpaid invoice, review the new terms, then start a new purchase."
+            : "Payment approval is awaiting confirmation. Do not pay again."
       });
       return;
     }
@@ -473,6 +484,7 @@ export function MiniAppShell() {
             busy={busyAction !== null || checkingPayment}
             canPay={
               currentTermsAccepted &&
+              !pendingCheckout.termsOutdated &&
               (bootstrap.flags.livePaymentsEnabled || bootstrap.flags.canDevSimulatePayment) &&
               (!bootstrap.flags.isLiveSupplierMode ||
                 (pendingCheckout.items.length === 1 && pendingCheckout.items[0]?.quantity === 1))

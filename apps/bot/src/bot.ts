@@ -1,12 +1,15 @@
 import { Bot, InlineKeyboard, type Context } from "grammy";
 import {
+  TermsError,
   abandonUnapprovedCheckout,
-  acceptUserTerms,
+  acceptCurrentTerms,
   createCheckoutOrder,
   createSupportTicket,
   getAdminChatIds,
+  getCurrentTermsState,
   getDecryptedDeliveryForCustomer,
   getEnv,
+  getPendingCheckout,
   getPublicProduct,
   isLivePaymentsEnabled,
   listPublicCategories,
@@ -459,17 +462,9 @@ export function createTelegramBot(options?: {
     const productId = ctx.match[1]!;
     const qty = Number(ctx.match[2]!);
 
-    if (!user.acceptedTermsAt) {
-      const kb = new InlineKeyboard()
-        .text("✅ Accept Terms & Continue", `terms:accept_buy:${productId}:${qty}`)
-        .row()
-        .text("📜 Read Terms", "terms:view")
-        .text("🏠 Menu", "menu:home");
-      await editOrReply(
-        ctx,
-        "📜 Please review and accept our Terms & Conditions before placing an order.",
-        kb
-      );
+    const terms = await getCurrentTermsState(prisma, user.id);
+    if (!terms.acceptance) {
+      await showTerms(ctx);
       return;
     }
 
@@ -477,12 +472,9 @@ export function createTelegramBot(options?: {
   });
 
   bot.callbackQuery(/^terms:accept_buy:([^:]+):(\d+)$/, async (ctx) => {
-    await ctx.answerCallbackQuery("Terms accepted");
+    await ctx.answerCallbackQuery();
     if (!isPrivateChat(ctx)) return;
-    const user = await ensureCustomer(prisma, ctx);
-    if (!user) return;
-    await acceptUserTerms(prisma, user.id);
-    await startBotCheckout(ctx, prisma, user.id, ctx.match[1]!, Number(ctx.match[2]!), extractClickedCallbackExpectedXtr(ctx));
+    await showTerms(ctx);
   });
 
   bot.callbackQuery(/^devpay:([^:]+)$/, async (ctx) => {
@@ -687,10 +679,14 @@ export function createTelegramBot(options?: {
       (!order.expiresAt || order.expiresAt.getTime() > nowMs);
     const isApprovedWaiting =
       order.status === "AWAITING_PAYMENT" && Boolean(order.preCheckoutApprovedAt);
+    const pendingInfo = isUnapprovedAwaiting ? await getPendingCheckout(prisma, user.id) : null;
+    const isOutdatedUnapproved = Boolean(
+      isUnapprovedAwaiting && pendingInfo?.id === order.id && pendingInfo.termsOutdated
+    );
 
     const kb = new InlineKeyboard();
     if (isUnapprovedAwaiting) {
-      if (order.items.length === 1) {
+      if (order.items.length === 1 && !isOutdatedUnapproved) {
         const first = order.items[0]!;
         const resumeCb = `buy:${first.productId}:${first.quantity}`;
         if (Buffer.byteLength(resumeCb, "utf8") <= 64) {
@@ -726,9 +722,11 @@ export function createTelegramBot(options?: {
       `<b>Created:</b> ${order.createdAt.toISOString().slice(0, 16).replace("T", " ")} UTC`,
       isApprovedWaiting
         ? "\n⏳ <b>Payment approval is awaiting confirmation. Do not pay again.</b>"
-        : isUnapprovedAwaiting && order.items.length > 1
-          ? "\nℹ️ Open the Mini App to resume this multi-item checkout, or abandon the unpaid invoice below."
-          : "",
+        : isOutdatedUnapproved
+          ? "\n⚠️ <b>Terms changed since this invoice was created. Abandon the unpaid invoice, review the current Terms, and start a fresh purchase.</b>"
+          : isUnapprovedAwaiting && order.items.length > 1
+            ? "\nℹ️ Open the Mini App to resume this multi-item checkout, or abandon the unpaid invoice below."
+            : "",
       "",
       itemsList,
       order.failureReason ? `\n<b>Note:</b> ${escapeHtml(redactString(order.failureReason))}` : ""
@@ -850,12 +848,27 @@ export function createTelegramBot(options?: {
   });
 
   async function showTerms(ctx: Context) {
-    const settings = await prisma.businessSetting.findUnique({ where: { id: "default" } });
-    const termsText = settings?.termsText ?? "Standard TindioVault digital goods terms apply.";
-    const kb = new InlineKeyboard()
-      .text("✅ Accept Terms", "terms:accept")
-      .text("🏠 Menu", "menu:home");
-    await editOrReply(ctx, `📜 <b>Terms & Conditions</b>\n\n${escapeHtml(termsText)}`, kb);
+    if (!isPrivateChat(ctx)) return;
+    const user = await ensureCustomer(prisma, ctx);
+    if (!user) return;
+    const { revision } = await getCurrentTermsState(prisma, user.id);
+    const points = Array.from(revision.text);
+    const chunks: string[] = [];
+    for (let i = 0; i < points.length; i += 1500) {
+      chunks.push(points.slice(i, i + 1500).join(""));
+    }
+    for (const [i, chunk] of chunks.entries()) {
+      await ctx.reply(`Terms & Conditions — ${i + 1}/${chunks.length}\n${chunk}`);
+    }
+    await ctx.reply(
+      `Accept version ${revision.version}? Return to Products to review price and purchase after accepting.`,
+      {
+        reply_markup: new InlineKeyboard()
+          .text("Accept displayed Terms", `terms:accept:${revision.id}`)
+          .row()
+          .text("Menu", "menu:home")
+      }
+    );
   }
 
   bot.command("terms", async (ctx) => {
@@ -864,21 +877,32 @@ export function createTelegramBot(options?: {
   });
   bot.callbackQuery("terms:view", async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!isPrivateChat(ctx)) return;
     await showTerms(ctx);
   });
 
   bot.callbackQuery("terms:accept", async (ctx) => {
+    await ctx.answerCallbackQuery();
+    if (isPrivateChat(ctx)) await showTerms(ctx);
+  });
+
+  bot.callbackQuery(/^terms:accept:([A-Za-z0-9_-]{1,48})$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
     if (!isPrivateChat(ctx)) return;
     const user = await ensureCustomer(prisma, ctx);
-    if (user) {
-      await acceptUserTerms(prisma, user.id);
+    if (!user) return;
+    try {
+      await acceptCurrentTerms(prisma, { userId: user.id, revisionId: ctx.match[1]!, source: "BOT" });
+      await editOrReply(
+        ctx,
+        "Terms accepted. Review your product and current price before buying.",
+        buildMainMenuKeyboard()
+      );
+    } catch (err) {
+      if (!(err instanceof TermsError)) throw err;
+      await ctx.reply(err.message);
+      await showTerms(ctx);
     }
-    await ctx.answerCallbackQuery("Terms accepted");
-    await editOrReply(
-      ctx,
-      "✅ Terms accepted. You may now browse and checkout.",
-      buildMainMenuKeyboard()
-    );
   });
 
   // 8. Conversational text input (Search / Support / Refund reason)
@@ -1014,10 +1038,13 @@ export function createTelegramBot(options?: {
         { provider_token: "" }
       );
     } catch (err) {
+      const kb = err instanceof TermsError
+        ? new InlineKeyboard().text("📜 Terms & Conditions", "terms:view").text("🧾 My Orders", "orders:1")
+        : new InlineKeyboard().text("🧾 My Orders", "orders:1").text("📦 Products", "cat:all:1");
       await editOrReply(
         ctx,
         `⚠️ Checkout failed: ${escapeHtml(redactString(err instanceof Error ? err.message : "Unable to start checkout"))}`,
-        new InlineKeyboard().text("🧾 My Orders", "orders:1").text("📦 Products", "cat:all:1")
+        kb
       );
     }
   }

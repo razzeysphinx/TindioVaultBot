@@ -41,6 +41,13 @@ export function OrderScreen({ orders, status, busy, onRefresh, onBrowse, onRevea
           <p className="rounded-lg bg-subtle p-3 text-sm text-ink-secondary">{state.detail}</p>
           <div className="space-y-2 border-y border-hairline py-3">{o.items.map(i => <div key={i.id} className="flex min-w-0 flex-wrap items-start justify-between gap-2 text-sm"><div className="min-w-0 flex-1"><p className="font-medium [overflow-wrap:anywhere]">{i.productTitleSnapshot} × {i.quantity}</p><p className="mt-1 text-xs text-ink-muted">{i.deliveryModeSnapshot === "MANUAL" ? "Manual delivery" : i.deliveryModeSnapshot === "INSTANT" ? "Instant delivery" : "Delivery type unconfirmed"}</p></div><span className="tabular-nums">{formatXtr(i.lineTotalXtr)}</span></div>)}</div>
           <div className="flex flex-wrap justify-between gap-2"><span className="text-sm text-ink-secondary">Order total</span><strong className="tabular-nums">{formatXtr(o.totalXtr)}</strong></div>
+          {(o.acceptedTermsVersion || o.termsEvidenceRecorded === false) && (
+            <p className="text-xs text-ink-muted [overflow-wrap:anywhere]">
+              {o.acceptedTermsVersion
+                ? `Terms accepted: ${o.acceptedTermsVersion}${o.termsEvidenceRecorded === false ? " · Legacy record (pre-versioned proof)" : ""}`
+                : "Terms: Legacy record (pre-versioned proof)"}
+            </p>
+          )}
           {o.refundRequests.map(r => <p key={r.id} className="rounded-lg border border-hairline p-3 text-sm">Refund: {refundLabel(r.status)} · {formatXtr(r.requestedXtr)}</p>)}
           <div className="flex flex-wrap gap-2">
             {o.status === "FULFILLED" && o.delivery && <Button disabled={busy} onClick={() => onReveal(o.id)}><KeyRound aria-hidden="true" className="h-4 w-4" /> Reveal Key / Delivery</Button>}
