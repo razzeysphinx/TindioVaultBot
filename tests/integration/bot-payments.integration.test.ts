@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Update } from "grammy/types";
 import { createTelegramBot } from "@tindiovault/bot";
 import {
@@ -582,5 +582,141 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     await bot.handleUpdate(cb(409, 88071, `terms:accept:${revAfter.id}`));
     expect(await prisma.termsAcceptance.count({ where: { userId: blockedUser.id } })).toBe(0);
     expect(calls.slice(beforeBlocked).some((c) => String(c.payload.text).includes("Customer suspended"))).toBe(true);
+  });
+
+  it("hosted bot rejects outsiders before user creation and never approves payment", async () => {
+    const previous = { ...process.env };
+    const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+    const allowlistedUser = await upsertTelegramUser(prisma, { telegramId: "88001", username: "p07_tester" });
+    await acceptFixtureTerms(prisma, allowlistedUser.id, "BOT");
+    const preExistingOrder = await createCheckoutOrder(prisma, {
+      userId: allowlistedUser.id,
+      items: [{ productId: product.id, quantity: 1 }],
+      source: "BOT"
+    });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      Object.assign(process.env, {
+        NODE_ENV: "production",
+        TINDIOVAULT_MOCK_STAGING: "true",
+        TINDIOVAULT_HOSTED_TEST: "true",
+        STAGING_TESTER_TELEGRAM_IDS: "88001",
+        BOT_MODE: "webhook",
+        QUEUE_MODE: "bullmq",
+        ENABLE_LIVE_PAYMENTS: "false",
+        ENABLE_LIVE_SUPPLIER_PURCHASES: "false",
+        ENABLE_TELEGRAM_LEDGER_READS: "false",
+        SUPPLIER_ADAPTER_MODE: "mock",
+        SUPPLIER_API_DOCS_VERIFIED: "false",
+        SUPPLIER_LIVE_CONTRACT_CONFIRMED: "false",
+        SUPPLIER_CATALOG_COMPLETE_CONFIRMED: "false",
+        ALLOW_DEV_INITDATA_BYPASS: "false",
+        ADMIN_TELEGRAM_CHAT_IDS: "",
+        SUPPLIER_CONNECTION_CODE: "",
+        SUPPLIER_API_KEY: "",
+        SUPPLIER_API_BASE_URL: "",
+        SUPPLIER_API_SECRET: "",
+        DATABASE_URL: "postgresql://fixture:fixture@127.0.0.1:5432/tindiovault_staging",
+        REDIS_URL: "redis://127.0.0.1:6379",
+        NEXT_PUBLIC_APP_URL: "https://staging.example.invalid",
+        NEXT_PUBLIC_MINIAPP_URL: "https://staging.example.invalid/miniapp",
+        BOT_TOKEN: "7123456789:AAH_test_bot_token_for_grammy_harness",
+        DELIVERY_ENCRYPTION_KEY: "a".repeat(64),
+        ADMIN_SESSION_SECRET: "staging-session-secret-minimum-32-chars-value-1234",
+        ADMIN_SEED_PASSWORD: "StagingFixturePassword!2026",
+        TELEGRAM_WEBHOOK_SECRET: "staging-telegram-webhook-secret-value-1234",
+        SUPPLIER_WEBHOOK_SECRET: "staging-supplier-webhook-secret-value-1234"
+      });
+      resetEnvCache();
+      // createHarnessBot injects the isolated PGlite Prisma client; never connects to fixture DATABASE_URL.
+      const { bot, calls } = createHarnessBot();
+      const start = (id: number, chatType: "private" | "supergroup" = "private"): Update => ({
+        update_id: id,
+        message: {
+          message_id: id,
+          date: 1,
+          chat: chatType === "private" ? { id, type: "private", first_name: "Test" } : { id: -100998, type: "supergroup", title: "Group" },
+          from: { id, is_bot: false, first_name: "Test" },
+          text: "/start",
+          entities: [{ offset: 0, length: 6, type: "bot_command" }]
+        }
+      });
+
+      // Outsider message creates no User or calls
+      await bot.handleUpdate(start(88003));
+      expect(calls).toHaveLength(0);
+      expect(await prisma.user.findUnique({ where: { telegramId: "88003" } })).toBeNull();
+
+      // Outsider callback answers alert only and creates zero users/carts/orders
+      await bot.handleUpdate({
+        update_id: 88002,
+        callback_query: {
+          id: "cb_outsider",
+          from: { id: 88003, is_bot: false, first_name: "Outsider" },
+          chat_instance: "chat_out",
+          data: `buy:${product.id}:1`,
+          message: { message_id: 1, date: 1, chat: { id: 88003, type: "private", first_name: "Outsider" }, text: "Hi" }
+        }
+      });
+      expect(calls.at(-1)?.method).toBe("answerCallbackQuery");
+      expect(calls.at(-1)?.payload.text).toBe("Private test store");
+      expect(await prisma.user.findUnique({ where: { telegramId: "88003" } })).toBeNull();
+
+      // Even allowlisted tester in non-private group receives no reply
+      const countBeforeGroup = calls.length;
+      await bot.handleUpdate(start(88001, "supergroup"));
+      expect(calls.length).toBe(countBeforeGroup);
+
+      // Allowlisted tester /start works in private chat
+      await bot.handleUpdate(start(88001));
+      expect(calls.slice(countBeforeGroup).some((c) => c.method === "sendMessage")).toBe(true);
+
+      // Pre-checkout on existing order is denied and never stamped approved
+      await bot.handleUpdate({
+        update_id: 88004,
+        pre_checkout_query: {
+          id: "p07-deny",
+          from: { id: 88001, is_bot: false, first_name: "Test" },
+          currency: "XTR",
+          total_amount: preExistingOrder.totalXtr,
+          invoice_payload: preExistingOrder.invoicePayload
+        }
+      });
+      expect(calls.at(-1)?.method).toBe("answerPreCheckoutQuery");
+      expect(calls.at(-1)?.payload.ok).toBe(false);
+      const afterPreCheckout = await prisma.order.findUniqueOrThrow({ where: { id: preExistingOrder.id } });
+      expect(afterPreCheckout.preCheckoutQueryId).toBeNull();
+      expect(afterPreCheckout.preCheckoutApprovedAt).toBeNull();
+
+      // Unexpected successful_payment logs sanitized incident without recording payment or fulfillment
+      await bot.handleUpdate({
+        update_id: 88005,
+        message: {
+          message_id: 88005,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: 88001, type: "private", first_name: "Test" },
+          from: { id: 88001, is_bot: false, first_name: "Test" },
+          successful_payment: {
+            currency: "XTR",
+            total_amount: preExistingOrder.totalXtr,
+            invoice_payload: preExistingOrder.invoicePayload,
+            telegram_payment_charge_id: "tg_p07_unexpected_charge",
+            provider_payment_charge_id: "prov_p07_unexpected"
+          }
+        }
+      });
+      expect(errSpy).toHaveBeenCalledWith(
+        "Unexpected successful payment received by hosted test bot; stop beta and investigate"
+      );
+      expect(errSpy.mock.calls.flat().join(" ")).not.toContain("tg_p07_unexpected_charge");
+      expect(await prisma.paymentTransaction.count()).toBe(0);
+      expect(await prisma.fulfillmentOutbox.count()).toBe(0);
+      expect(await prisma.order.count()).toBe(1);
+    } finally {
+      errSpy.mockRestore();
+      process.env = previous;
+      resetEnvCache();
+    }
   });
 });

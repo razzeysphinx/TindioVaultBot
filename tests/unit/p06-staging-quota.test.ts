@@ -7,6 +7,7 @@ import {
   acquireSharedSupplierQuota,
   closeSharedQuotaRedis,
   createSupplierAdapter,
+  isHostedTester,
   parseEnv,
   pingSharedQuotaRedis,
   reserveSupplierQuota,
@@ -304,6 +305,129 @@ describe("P06 mock staging environment, fail-closed Redis quota, and runtime inv
     } finally {
       await disconnectPrisma();
       await pg.stop();
+    }
+  });
+
+  it("requires isolated hosted-test mode and a nonempty unique tester allowlist", () => {
+    const opts = {
+      TINDIOVAULT_HOSTED_TEST: "true",
+      BOT_MODE: "webhook",
+      STAGING_TESTER_TELEGRAM_IDS: "88001,88002"
+    };
+    const parsed = parseEnv(validMockStagingEnv(opts));
+    expect(parsed.TINDIOVAULT_HOSTED_TEST).toBe(true);
+    expect(isHostedTester("88001", parsed)).toBe(true);
+    expect(isHostedTester("99999", parsed)).toBe(false);
+
+    for (const override of [
+      { STAGING_TESTER_TELEGRAM_IDS: "" },
+      { STAGING_TESTER_TELEGRAM_IDS: "88001,88001" },
+      { STAGING_TESTER_TELEGRAM_IDS: "0" },
+      { STAGING_TESTER_TELEGRAM_IDS: "88001,bad_id" },
+      { STAGING_TESTER_TELEGRAM_IDS: Array.from({ length: 21 }, (_, i) => String(1000 + i)).join(",") },
+      { BOT_MODE: "polling" },
+      { ADMIN_TELEGRAM_CHAT_IDS: "88001" },
+      { TINDIOVAULT_MOCK_STAGING: "false" },
+      { ENABLE_LIVE_PAYMENTS: "true" },
+      { TELEGRAM_WEBHOOK_SECRET: "short-secret-under-32" },
+      { DATABASE_URL: "postgresql://x:y@localhost/production" }
+    ]) {
+      expect(() => parseEnv(validMockStagingEnv({ ...opts, ...override }))).toThrow();
+    }
+  });
+
+  it("enforces middleware 404/noindex in hosted-test mode while preserving non-hosted routes", async () => {
+    const { middleware } = await import("../../apps/web/src/middleware.js");
+
+    process.env.TINDIOVAULT_HOSTED_TEST = "false";
+    const normalAdmin = middleware(new NextRequest("http://localhost:3000/admin/login"));
+    expect(normalAdmin.status).toBe(200);
+    expect(normalAdmin.headers.get("x-robots-tag")).toBeNull();
+
+    const normalHome = middleware(new NextRequest("http://localhost:3000/"));
+    expect(normalHome.status).toBe(200);
+    expect(normalHome.headers.get("x-robots-tag")).toBeNull();
+
+    process.env.TINDIOVAULT_HOSTED_TEST = "true";
+    for (const adminPath of ["/admin", "/admin/login", "/api/admin/overview", "/api/admin/auth/login"]) {
+      const blocked = middleware(new NextRequest(`http://localhost:3000${adminPath}`));
+      expect(blocked.status).toBe(404);
+      expect(blocked.headers.get("cache-control")).toContain("no-store");
+      expect(blocked.headers.get("x-robots-tag")).toContain("noindex");
+    }
+
+    for (const publicPath of ["/", "/miniapp"]) {
+      const res = middleware(new NextRequest(`http://localhost:3000${publicPath}`));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("x-robots-tag")).toContain("noindex");
+    }
+  });
+
+  it("recovers cached webhook bot initialization on failure and blocks unapproved p07-test-bot CLI calls", async () => {
+    const cliBlocked = spawnSync(process.execPath, ["scripts/p07-test-bot.mjs", "configure"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        P07_TEST_BOT_CONFIRMED: "false",
+        P07_BOT_TOKEN: "7123456789:AAH_private_bot_token_never_echo_1234",
+        P07_TEST_BOT_USERNAME: "tindiovault_test_bot",
+        P07_WEBHOOK_SECRET: "staging-telegram-webhook-secret-value-1234",
+        P07_WEB_ORIGIN: "https://evil.example.com"
+      }
+    });
+    expect(cliBlocked.status).toBe(1);
+    expect(`${cliBlocked.stdout}\n${cliBlocked.stderr}`).not.toContain("AAH_private_bot_token_never_echo_1234");
+    expect(`${cliBlocked.stdout}\n${cliBlocked.stderr}`).not.toContain("staging-telegram-webhook-secret-value-1234");
+
+    vi.resetModules();
+    let attempt = 0;
+    const handleUpdate = vi.fn(async () => undefined);
+    vi.doMock("@tindiovault/bot", () => ({
+      createTelegramBot: vi.fn(() => ({
+        init: vi.fn(async () => {
+          attempt += 1;
+          if (attempt === 1) {
+            throw new Error("Simulated cold-start Telegram init failure");
+          }
+        }),
+        handleUpdate
+      }))
+    }));
+
+    try {
+      Object.assign(
+        process.env,
+        validMockStagingEnv({
+          TINDIOVAULT_HOSTED_TEST: "true",
+          BOT_MODE: "webhook",
+          STAGING_TESTER_TELEGRAM_IDS: "88001"
+        })
+      );
+      resetEnvCache();
+
+      const { POST } = await import("../../apps/web/src/app/api/telegram/webhook/route.js");
+      const req = () =>
+        new NextRequest("http://localhost:3000/api/telegram/webhook", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-telegram-bot-api-secret-token": "staging-telegram-webhook-secret-value-1234"
+          },
+          body: JSON.stringify({ update_id: 901, message: { text: "/start" } })
+        });
+
+      const firstRes = await POST(req());
+      expect(firstRes.status).toBe(500);
+      expect(handleUpdate).not.toHaveBeenCalled();
+
+      const secondRes = await POST(req());
+      expect(secondRes.status).toBe(200);
+      expect(attempt).toBe(2);
+      expect(handleUpdate).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock("@tindiovault/bot");
+      vi.resetModules();
     }
   });
 });
