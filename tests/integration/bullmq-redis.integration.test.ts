@@ -25,8 +25,10 @@ import {
   upsertTelegramUser,
   validatePreCheckout,
   verifyAndRecordSuccessfulPayment,
+  syncCatalogFromSupplier,
   type LedgerReader,
-  type LedgerTransaction
+  type LedgerTransaction,
+  type SupplierAdapter
 } from "@tindiovault/core";
 import { createPrismaClient, disconnectPrisma, seedDatabase, seedProductionBaseline } from "@tindiovault/db";
 import { acceptFixtureTerms } from "../helpers/accept-terms-db.js";
@@ -35,6 +37,7 @@ import {
   deliverPendingNotifications,
   dispatchOrderFulfillment,
   drainFulfillmentOutbox,
+  getAutomationQueue,
   pollStockLaraChanges,
   recoverStrandedPaidOrders,
   runCatalogSyncJob,
@@ -1609,6 +1612,200 @@ describe.skipIf(!(pgReady && redisReady))(
         }
         await second.$disconnect();
         await cleanupP02Users(["777104003", "777104004"]);
+      }
+    });
+
+    it("P05 fences overlapping catalog syncs against stale overwrites and preserves cursor safety across /changes polling", async () => {
+      const second = createPrismaClient(dbUrl);
+      const sku = "P05_CONCURRENT_SYNC_SKU";
+      let releaseWriterA!: () => void;
+      const holdWriterA = new Promise<void>((res) => {
+        releaseWriterA = res;
+      });
+      let writerAFetched!: () => void;
+      const writerAReady = new Promise<void>((res) => {
+        writerAFetched = res;
+      });
+
+      const baseProduct = {
+        supplierProductId: sku,
+        skuHint: "SL-P05-CONC",
+        title: "P05 Concurrent Sync SKU",
+        categorySlug: "stock-lara",
+        categoryName: "Digital Products",
+        shortDescription: "Sync fence check",
+        description: "Sync fence check",
+        supplierCurrency: "USD" as const,
+        stock: 5,
+        stockUnlimited: false,
+        deliveryMode: "INSTANT" as const
+      };
+      const baseMethods: Omit<SupplierAdapter, "mode" | "listProducts"> = {
+        supportsIdempotentCreate: () => false,
+        authenticate: async () => ({ ok: true, message: "ok" }),
+        getProductStock: async () => ({ supplierProductId: sku, stock: 5, stockUnlimited: false, available: true }),
+        getBalance: async () => ({ availableBalanceUsd: 100, currency: "USD", updatedAt: new Date() }),
+        createOrder: async () => ({ outcome: "DEFINITIVE_FAILURE", errorCode: "DISABLED", errorMessage: "disabled" }),
+        getOrderStatus: async () => ({ found: false, status: "NOT_FOUND" }),
+        verifyWebhookSignature: () => false,
+        getHealth: () => ({
+          mode: "mock",
+          configured: true,
+          docsVerified: false,
+          livePurchasesEnabled: false,
+          circuitState: "CLOSED",
+          consecutiveFailures: 0
+        })
+      };
+
+      const staleWriterAdapter: SupplierAdapter = {
+        ...baseMethods,
+        mode: "mock",
+        listProducts: async () => {
+          writerAFetched();
+          await holdWriterA;
+          return [{ ...baseProduct, supplierCostDecimal: 5 }];
+        }
+      };
+      const freshWriterAdapter: SupplierAdapter = {
+        ...baseMethods,
+        mode: "mock",
+        listProducts: async () => [{ ...baseProduct, supplierCostDecimal: 9 }]
+      };
+
+      try {
+        const writerAPromise = syncCatalogFromSupplier(prisma, staleWriterAdapter, {
+          actorType: "SYSTEM",
+          actorId: "p05-stale-writer"
+        });
+        const writerAObserved = writerAPromise.then(
+          (v) => ({ status: "fulfilled", value: v }) as const,
+          (r) => ({ status: "rejected", reason: r }) as const
+        );
+        await Promise.race([
+          writerAReady,
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Writer A timeout")), 10_000))
+        ]);
+
+        // Writer B starts later, acquires higher epoch, and commits $9 cost cleanly
+        await syncCatalogFromSupplier(second, freshWriterAdapter, {
+          actorType: "SYSTEM",
+          actorId: "p05-fresh-writer"
+        });
+
+        releaseWriterA();
+        const staleOutcome = await writerAObserved;
+        expect(staleOutcome.status).toBe("rejected");
+        if (staleOutcome.status === "rejected") {
+          expect(String(staleOutcome.reason)).toContain("preempted");
+        }
+        const saved = await prisma.product.findUniqueOrThrow({ where: { supplierProductId: sku } });
+        expect(Number(saved.supplierCostDecimal)).toBe(9);
+
+        // Verify pollStockLaraChanges edge invariants: empty events skips sync, regression & failed sync never advance cursor
+        await prisma.supplierSyncCursor.upsert({
+          where: { id: "stock-lara" },
+          update: { cursor: BigInt(10) },
+          create: { id: "stock-lara", cursor: BigInt(10) }
+        });
+
+        let productsCalls = 0;
+        let pollScenario: "empty" | "regress" | "sync_fail" | "queue_fail" = "empty";
+        const edgeAdapter = new StockLaraAdapter({
+          credentials: { baseUrl: "https://larastock.store/api/p05-cursor", apiKey: "sk_test_cursor_p05_12345" },
+          docsVerified: true,
+          livePurchasesEnabled: false,
+          contractConfirmed: false,
+          currency: "USD",
+          balanceJsonPath: "balance",
+          timeoutMs: 2000,
+          rateLimitRps: 50,
+          fetcher: async (input) => {
+            const url = String(input);
+            if (url.includes("/changes?")) {
+              if (pollScenario === "empty") return new Response(JSON.stringify({ events: [], cursor: 14 }), { status: 200 });
+              if (pollScenario === "regress") return new Response(JSON.stringify({ events: [], cursor: 5 }), { status: 200 });
+              if (pollScenario === "queue_fail") {
+                return new Response(
+                  JSON.stringify({ events: [{ event_type: "order.completed", product_id: "x" }], cursor: 25 }),
+                  { status: 200 }
+                );
+              }
+              return new Response(
+                JSON.stringify({ events: [{ event_type: "stock.updated", product_id: "x" }], cursor: 20 }),
+                { status: 200 }
+              );
+            }
+            if (url.endsWith("/products")) {
+              productsCalls++;
+              if (pollScenario === "queue_fail") {
+                return new Response(
+                  JSON.stringify({
+                    success: true,
+                    products: [
+                      {
+                        id: "P05_QUEUE_FAIL_HTTP_SKU",
+                        name_en: "P05 Queue Fail SKU",
+                        your_price: 9,
+                        stock: 5,
+                        is_manual: false
+                      }
+                    ]
+                  }),
+                  { status: 200 }
+                );
+              }
+              return new Response(JSON.stringify({ error: "Upstream error" }), { status: 500 });
+            }
+            return new Response(JSON.stringify({ balance: 100 }), { status: 200 });
+          }
+        });
+
+        await pollStockLaraChanges(edgeAdapter);
+        expect(productsCalls).toBe(0);
+        expect(Number((await prisma.supplierSyncCursor.findUniqueOrThrow({ where: { id: "stock-lara" } })).cursor)).toBe(14);
+
+        pollScenario = "regress";
+        await expect(pollStockLaraChanges(edgeAdapter)).rejects.toThrow(/Unexpected supplier change response/);
+        expect(Number((await prisma.supplierSyncCursor.findUniqueOrThrow({ where: { id: "stock-lara" } })).cursor)).toBe(14);
+
+        pollScenario = "sync_fail";
+        await expect(pollStockLaraChanges(edgeAdapter)).rejects.toThrow(/HTTP 500/);
+        expect(Number((await prisma.supplierSyncCursor.findUniqueOrThrow({ where: { id: "stock-lara" } })).cursor)).toBe(14);
+
+        pollScenario = "queue_fail";
+        const prevEnv = { ...process.env };
+        process.env.SUPPLIER_CURRENCY = "USD";
+        process.env.SUPPLIER_API_DOCS_VERIFIED = "true";
+        process.env.SUPPLIER_BALANCE_JSON_PATH = "balance";
+        process.env.SUPPLIER_CONNECTION_CODE = `conn_${Buffer.from(
+          JSON.stringify({ k: "sk_test_cursor_p05_12345", u: "https://larastock.store/api/p05-cursor" })
+        ).toString("base64")}`;
+        resetEnvCache();
+
+        const queue = getAutomationQueue();
+        const origAdd = queue.add.bind(queue);
+        queue.add = (async () => {
+          throw new Error("Queue offline");
+        }) as typeof queue.add;
+        try {
+          await expect(pollStockLaraChanges(edgeAdapter)).rejects.toThrow(/Queue offline/);
+          expect(Number((await prisma.supplierSyncCursor.findUniqueOrThrow({ where: { id: "stock-lara" } })).cursor)).toBe(14);
+        } finally {
+          queue.add = origAdd;
+          process.env = prevEnv;
+          resetEnvCache();
+        }
+      } finally {
+        releaseWriterA();
+        await prisma.product.deleteMany({
+          where: { supplierProductId: { in: [sku, "P05_QUEUE_FAIL_HTTP_SKU"] } }
+        });
+        await prisma.supplierSyncCursor.updateMany({
+          where: { id: "stock-lara" },
+          data: { cursor: BigInt(0) }
+        });
+        await second.$disconnect();
       }
     });
   }

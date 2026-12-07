@@ -142,7 +142,9 @@ describe("StockLaraAdapter read contracts (/products, /balance, /changes)", () =
 
   it("uses store_price when your_price is null and handles HTTP 304 Not Modified safely", async () => {
     let call = 0;
-    const cachedAdapter = makeAdapter(async () => {
+    const seenIfNoneMatch: Array<string | null> = [];
+    const cachedAdapter = makeAdapter(async (_input, init) => {
+      seenIfNoneMatch.push(new Headers(init?.headers).get("If-None-Match"));
       call += 1;
       if (call === 1) {
         return new Response(
@@ -169,9 +171,80 @@ describe("StockLaraAdapter read contracts (/products, /balance, /changes)", () =
     expect(first[0]?.supplierCostDecimal).toBe(6.75);
     const second = await cachedAdapter.listProducts();
     expect(second).toEqual(first);
+    expect(seenIfNoneMatch).toEqual([null, 'W/"abc"']);
 
     const cold304 = makeAdapter(async () => new Response(null, { status: 304 }));
     await expect(cold304.listProducts()).rejects.toThrow(SupplierCatalogUnchangedError);
+  });
+
+  it("does not poison a validated ETag cache with malformed responses or authentication", async () => {
+    const product = { id: "safe-id", name_en: "Fixture", your_price: 4, stock: 2, is_manual: false };
+    const headers: Array<string | null> = [];
+    let calls = 0;
+    const adapter = makeAdapter(async (_input, init) => {
+      headers.push(new Headers(init?.headers).get("If-None-Match"));
+      calls++;
+      if (calls === 1) return jsonResponse(200, { success: true, products: [product] }, { etag: '"valid"' });
+      if (calls === 2) return jsonResponse(200, { success: true, products: [] }, { etag: '"auth-only"' });
+      if (calls === 3) return jsonResponse(200, { success: true, products: [{ ...product, stock: -1 }] }, { etag: '"bad"' });
+      return new Response(null, { status: 304 });
+    });
+    const original = await adapter.listProducts();
+    expect((await adapter.authenticate()).ok).toBe(true);
+    await expect(adapter.listProducts()).rejects.toThrow();
+    expect(await adapter.listProducts()).toEqual(original);
+    expect(headers).toEqual([null, null, '"valid"', '"valid"']);
+  });
+
+  it("rejects partial, paginated, dot-segment, and conflicting identifier snapshots", async () => {
+    const p = { id: "fixture-id", your_price: 1, stock: 2, is_manual: false };
+    for (const [status, body] of [
+      [206, { success: true, products: [p] }],
+      [200, { success: true, products: [p], has_more: true }],
+      [200, { success: true, products: [p], total: 99 }],
+      [200, { success: true, products: [{ ...p, _id: "another-id" }] }],
+      [200, { success: true, products: [{ ...p, id: "../escape" }] }],
+      [200, { success: true, products: [{ ...p, id: "nested/slash" }] }]
+    ] as const) {
+      await expect(makeAdapter(async () => jsonResponse(status, body)).listProducts()).rejects.toThrow();
+    }
+  });
+
+  it("cancels an oversized streaming body without content-length", async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1024 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      }
+    });
+    await expect(makeAdapter(async () => new Response(stream)).listProducts()).rejects.toThrow();
+    expect(cancelled).toBe(true);
+  });
+
+  it("does not spend when single product identity or response success is wrong", async () => {
+    for (const body of [
+      { success: true, product: { id: "different", your_price: 1, stock: 5, is_manual: false } },
+      { success: false, id: "expected", your_price: 1, stock: 5, is_manual: false }
+    ]) {
+      let posts = 0;
+      const adapter = makeAdapter(async (_url, init) => {
+        if (init?.method === "POST") posts++;
+        return jsonResponse(200, body);
+      });
+      const result = await adapter.createOrder({
+        internalOrderId: "fixture",
+        idempotencyKey: "test-only",
+        supplierProductId: "expected",
+        quantity: 1,
+        expectedMaxUnitCostUsd: 5,
+        buyerInfo: "@fixture"
+      });
+      expect(result).toMatchObject({ outcome: "DEFINITIVE_FAILURE", errorCode: "PRE_PURCHASE_READ_FAILED" });
+      expect(posts).toBe(0);
+    }
   });
 
   it("rejects unconfirmed currency, malformed product schemas, duplicate IDs, oversized bodies, and HTTP errors", async () => {
@@ -433,7 +506,7 @@ describe("StockLaraAdapter purchase, uncertainty, and reconciliation contracts",
     }
   });
 
-  it("handles /order/:id reconciliation, Idempotency-Key / 202 pending_verification, ChatGPT guard, and HMAC webhooks", async () => {
+  it("handles /order/:id reconciliation, Idempotency-Key (correlation header only, no guarantee) / 202 pending_verification, ChatGPT guard, and HMAC webhooks", async () => {
     let seenIdemHeader: string | undefined;
     const webhookSecret = "whsec_test_secret_0123456789abcdef";
 
@@ -495,7 +568,7 @@ describe("StockLaraAdapter purchase, uncertainty, and reconciliation contracts",
       { webhookSecret }
     );
 
-    expect(adapter.supportsIdempotentCreate()).toBe(true);
+    expect(adapter.supportsIdempotentCreate()).toBe(false);
     expect(
       await adapter.createOrder({
         idempotencyKey: "idem-req-202",

@@ -7,7 +7,10 @@ export default defineConfig({
       "@tindiovault/db": resolve(import.meta.dirname, "packages/db/src/index.ts"),
       "@tindiovault/core": resolve(import.meta.dirname, "packages/core/src/index.ts"),
       "@tindiovault/worker": resolve(import.meta.dirname, "apps/worker/src/index.ts"),
-      "@tindiovault/bot": resolve(import.meta.dirname, "apps/bot/src/index.ts")
+      "@tindiovault/bot": resolve(import.meta.dirname, "apps/bot/src/index.ts"),
+      "@": resolve(import.meta.dirname, "apps/web/src"),
+      "next/server": resolve(import.meta.dirname, "apps/web/node_modules/next/server.js"),
+      "next/headers": resolve(import.meta.dirname, "apps/web/node_modules/next/headers.js")
     }
   },
   test: {

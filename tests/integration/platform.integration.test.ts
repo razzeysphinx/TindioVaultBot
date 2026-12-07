@@ -4,6 +4,7 @@ import {
   ForbiddenError,
   MockStockLaraAdapter,
   PaymentNotVerifiedError,
+  StockLaraAdapter,
   SupplierCatalogUnchangedError,
   TermsError,
   type SupplierAdapter,
@@ -800,19 +801,77 @@ describe("TindioVault PostgreSQL integration flows", () => {
         })
       ).rejects.toThrow(CheckoutValidationError);
 
-      // 304 Not Modified without cache succeeds without deleting existing http catalog
+      // 4. Cold 304 without cache FAILS CLOSED without modifying catalog & persists FAILED sync log
+      const before304 = await prisma.product.findMany({ where: { supplierSource: "http" }, orderBy: { id: "asc" } });
+      const beforeLogTime = new Date();
       const notModifiedAdapter: SupplierAdapter = {
         ...httpAdapter,
         listProducts: async () => {
           throw new SupplierCatalogUnchangedError();
         }
       };
-      const unchangedSync = await syncCatalogFromSupplier(prisma, notModifiedAdapter, {
-        actorType: "SYSTEM",
-        actorId: "test-304"
+      await expect(
+        syncCatalogFromSupplier(prisma, notModifiedAdapter, {
+          actorType: "SYSTEM",
+          actorId: "test-304"
+        })
+      ).rejects.toThrow(SupplierCatalogUnchangedError);
+      const after304 = await prisma.product.findMany({ where: { supplierSource: "http" }, orderBy: { id: "asc" } });
+      expect(after304).toEqual(before304);
+      const failed304Log = await prisma.supplierSyncLog.findFirstOrThrow({
+        where: { adapterMode: "http", status: "FAILED", startedAt: { gte: beforeLogTime } },
+        orderBy: { startedAt: "desc" }
       });
-      expect(unchangedSync.productsSynced).toBeGreaterThan(0);
-      expect(unchangedSync.supplierBalanceUsd).toBe(100);
+      expect(failed304Log.errorMessage).toContain("304 Not Modified");
+
+      // 5. Empty snapshot or unverified balance MUST fail closed and preserve existing http catalog
+      const emptyAdapter: SupplierAdapter = { ...httpAdapter, listProducts: async () => [] };
+      await expect(
+        syncCatalogFromSupplier(prisma, emptyAdapter, { actorType: "SYSTEM", actorId: "test-empty" })
+      ).rejects.toThrow(/Empty supplier snapshot/);
+      expect(await prisma.product.findMany({ where: { supplierSource: "http" }, orderBy: { id: "asc" } })).toEqual(
+        before304
+      );
+
+      const badBalanceAdapter: SupplierAdapter = {
+        ...httpAdapter,
+        getBalance: async () => ({ availableBalanceUsd: 50, currency: "EUR" as "USD", updatedAt: new Date() })
+      };
+      await expect(
+        syncCatalogFromSupplier(prisma, badBalanceAdapter, { actorType: "SYSTEM", actorId: "test-bal" })
+      ).rejects.toThrow(/balance not verified/i);
+
+      // 6. Redacts secrets leaked in thrown sync error messages before persisting FAILED sync log
+      const leakTime = new Date();
+      const leakyAdapter: SupplierAdapter = {
+        ...httpAdapter,
+        listProducts: async () => {
+          throw new Error("Upstream fail Bearer sk_secret_sync_123456 at https://larastock.store/api/private");
+        }
+      };
+      await expect(
+        syncCatalogFromSupplier(prisma, leakyAdapter, { actorType: "SYSTEM", actorId: "test-redact" })
+      ).rejects.toThrow();
+      const leakLog = await prisma.supplierSyncLog.findFirstOrThrow({
+        where: { adapterMode: "http", status: "FAILED", startedAt: { gte: leakTime } },
+        orderBy: { startedAt: "desc" }
+      });
+      expect(leakLog.errorMessage).not.toContain("sk_secret_sync_123456");
+      expect(leakLog.errorMessage).not.toContain("/api/private");
+      expect(leakLog.errorMessage).toContain("Bearer [REDACTED]");
+      expect(leakLog.errorMessage).toContain("[REDACTED_SUPPLIER_URL]");
+
+      // 7. Manual-pricing product margin erosion auto-disables http SKU without mutating sellingPriceXtr
+      await prisma.product.update({
+        where: { id: manualProd.id },
+        data: { autoSyncPrice: false, sellingPriceXtr: 1000, resaleAuthorized: true, isActive: true }
+      });
+      httpProducts[0] = { ...httpProducts[0]!, supplierCostDecimal: 12 }; // $12 cost vs $13 gross (1000 * 0.013) -> 7.69% < 12% min margin
+      await syncCatalogFromSupplier(prisma, httpAdapter, { actorType: "SYSTEM", actorId: "test-margin" });
+      const eroded = await prisma.product.findUniqueOrThrow({ where: { id: manualProd.id } });
+      expect(eroded.sellingPriceXtr).toBe(1000);
+      expect(eroded.isActive).toBe(false);
+      expect(eroded.authorizationNote).toContain("margin fell below minimum floor");
     } finally {
       process.env = prevEnv;
       resetEnvCache();
@@ -1089,5 +1148,305 @@ describe("TindioVault PostgreSQL integration flows", () => {
     await prisma.businessSetting.update({ where: { id: "default" }, data: { termsText: "Tampered unarchived text" } });
     await expect(getCurrentTerms(prisma)).rejects.toBeInstanceOf(TermsError);
     await expect(seedDatabase(prisma)).rejects.toThrow(/Terms settings and archive mismatch/);
+  });
+
+  it("enforces completeness gate, http Math.min unit cost cap, 429 UNCERTAIN non-retry, and reconcileOrderWithSupplier safety guards", async () => {
+    const prevEnv = { ...process.env };
+    try {
+      const cat = await prisma.category.upsert({
+        where: { slug: "stock-lara-p05" },
+        update: {},
+        create: { slug: "stock-lara-p05", name: "Live Test Category", isActive: true }
+      });
+      const httpProd = await prisma.product.create({
+        data: {
+          sku: "SL-P05-LIVE-CAP",
+          supplierProductId: "p05_live_sku",
+          supplierSource: "http",
+          categoryId: cat.id,
+          title: "Live Guard SKU",
+          slug: "sl-p05-live-cap",
+          shortDescription: "Test SKU",
+          description: "Test SKU",
+          supplierCostDecimal: 4,
+          supplierCurrency: "USD",
+          supplierStock: 5,
+          supplierStockUnlimited: false,
+          deliveryMode: "INSTANT",
+          sellingPriceXtr: 700, // gross ~ $9.10 -> marginFloorCost(12%) ~ $8.008; Math.min(4, 8.008) = $4!
+          resaleAuthorized: true,
+          isActive: true
+        }
+      });
+
+      const user = await upsertTelegramUser(prisma, { telegramId: "64501", username: "p05_live_buyer" });
+      await acceptFixtureTerms(prisma, user.id);
+
+      process.env.SUPPLIER_ADAPTER_MODE = "http";
+      process.env.SUPPLIER_API_DOCS_VERIFIED = "true";
+      process.env.SUPPLIER_LIVE_CONTRACT_CONFIRMED = "true";
+      process.env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED = "false";
+      process.env.ENABLE_LIVE_SUPPLIER_PURCHASES = "false";
+      process.env.SUPPLIER_CURRENCY = "USD";
+      process.env.SUPPLIER_BALANCE_JSON_PATH = "balance";
+      process.env.SUPPLIER_CONNECTION_CODE = `conn_${Buffer.from(
+        JSON.stringify({ k: "sk_test_p05_live_0123456789", u: "https://larastock.store/api/p05" })
+      ).toString("base64")}`;
+      resetEnvCache();
+
+      await prisma.businessSetting.update({
+        where: { id: "default" },
+        data: { liveSupplierPurchasesEnabled: true, supplierFxToUsd: 1, minProfitMarginPct: 12, xtrUsdPayoutRate: 0.013 }
+      });
+
+      let postCount = 0;
+      let getOrderCount = 0;
+      let liveSupplierPrice = 6; // Above snapshot $4, even though still within margin cap $8.008
+      let purchaseHttpStatus = 429;
+      const liveHttpAdapter = new StockLaraAdapter({
+        credentials: { baseUrl: "https://larastock.store/api/p05", apiKey: "sk_test_p05_live_0123456789" },
+        docsVerified: true,
+        livePurchasesEnabled: true,
+        contractConfirmed: true,
+        currency: "USD",
+        balanceJsonPath: "balance",
+        timeoutMs: 2000,
+        rateLimitRps: 50,
+        fetcher: async (input, init) => {
+          const url = String(input);
+          if (url.endsWith("/product/p05_live_sku")) {
+            return new Response(
+              JSON.stringify({
+                success: true,
+                product: { id: "p05_live_sku", your_price: liveSupplierPrice, stock: 5, is_manual: false }
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          if (url.endsWith("/balance")) {
+            return new Response(JSON.stringify({ balance: 100 }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" }
+            });
+          }
+          if (url.endsWith("/purchase") && init?.method === "POST") {
+            postCount++;
+            return new Response(JSON.stringify({ error: "Rate limited" }), {
+              status: purchaseHttpStatus,
+              headers: { "Content-Type": "application/json" }
+            });
+          }
+          if (url.includes("/order/")) {
+            getOrderCount++;
+            return new Response(JSON.stringify({ status: "pending_manual" }), { status: 200 });
+          }
+          return new Response("{}", { status: 404 });
+        }
+      });
+
+      // 1. SUPPLIER_CATALOG_COMPLETE_CONFIRMED=false blocks live POST inside processOrderFulfillment even for PAID_VERIFIED orders
+      const incompleteOrder = await createCheckoutOrder(prisma, {
+        userId: user.id,
+        items: [{ productId: httpProd.id, quantity: 1 }],
+        source: "MINIAPP"
+      });
+      await prisma.paymentTransaction.create({
+        data: {
+          orderId: incompleteOrder.id,
+          amountXtr: incompleteOrder.totalXtr,
+          status: "VERIFIED",
+          telegramPaymentChargeId: "tg_p05_incomplete",
+          idempotencyKey: "idem-p05-incomplete",
+          verifiedAt: new Date()
+        }
+      });
+      await prisma.order.update({
+        where: { id: incompleteOrder.id },
+        data: { status: "PAID_VERIFIED", paidAt: new Date(), requiresManualReview: false }
+      });
+      const gateBlockedRes = await processOrderFulfillment(prisma, liveHttpAdapter, incompleteOrder.id);
+      expect(gateBlockedRes.status).toBe("FAILED");
+      expect(postCount).toBe(0);
+
+      // 2. With live env gates, fresh http sync, and heartbeat satisfied, Math.min($4, $8.008) refuses $6 live price rise with 0 POSTs
+      process.env.ENABLE_LIVE_PAYMENTS = "true";
+      process.env.ENABLE_LIVE_SUPPLIER_PURCHASES = "true";
+      process.env.SUPPLIER_CATALOG_COMPLETE_CONFIRMED = "true";
+      process.env.QUEUE_MODE = "bullmq";
+      resetEnvCache();
+      await prisma.businessSetting.update({
+        where: { id: "default" },
+        data: { livePaymentsEnabled: true, liveSupplierPurchasesEnabled: true }
+      });
+      await prisma.supplierSyncLog.create({
+        data: {
+          adapterMode: "http",
+          status: "SUCCEEDED",
+          productsSynced: 1,
+          supplierBalanceUsd: 100,
+          finishedAt: new Date()
+        }
+      });
+      await prisma.workerHeartbeat.upsert({
+        where: { id: "worker-primary" },
+        update: { service: "tindiovault-worker", lastSeenAt: new Date() },
+        create: { id: "worker-primary", service: "tindiovault-worker", lastSeenAt: new Date() }
+      });
+
+      const capOrder = await createCheckoutOrder(prisma, {
+        userId: user.id,
+        items: [{ productId: httpProd.id, quantity: 1 }],
+        source: "MINIAPP"
+      });
+      expect(
+        (
+          await validatePreCheckout(prisma, {
+            telegramId: user.telegramId,
+            invoicePayload: capOrder.invoicePayload,
+            totalAmountXtr: capOrder.totalXtr,
+            currency: "XTR",
+            preCheckoutQueryId: "pq_p05_cap"
+          })
+        ).ok
+      ).toBe(true);
+      await verifyAndRecordSuccessfulPayment(prisma, {
+        telegramId: user.telegramId,
+        invoicePayload: capOrder.invoicePayload,
+        totalAmountXtr: capOrder.totalXtr,
+        currency: "XTR",
+        telegramPaymentChargeId: "tg_p05_cap_order"
+      });
+      const capRes = await processOrderFulfillment(prisma, liveHttpAdapter, capOrder.id);
+      expect(capRes.status).toBe("FAILED");
+      expect(capRes.reason).toContain("COST_CHANGED");
+      expect(postCount).toBe(0);
+
+      // 3. Valid $4 live price receiving 429 on POST marks UNCERTAIN with exactly 1 POST and refuses automatic retry
+      liveSupplierPrice = 4;
+      purchaseHttpStatus = 429;
+      const rateLimitOrder = await createCheckoutOrder(prisma, {
+        userId: user.id,
+        items: [{ productId: httpProd.id, quantity: 1 }],
+        source: "MINIAPP"
+      });
+      expect(
+        (
+          await validatePreCheckout(prisma, {
+            telegramId: user.telegramId,
+            invoicePayload: rateLimitOrder.invoicePayload,
+            totalAmountXtr: rateLimitOrder.totalXtr,
+            currency: "XTR",
+            preCheckoutQueryId: "pq_p05_429"
+          })
+        ).ok
+      ).toBe(true);
+      await verifyAndRecordSuccessfulPayment(prisma, {
+        telegramId: user.telegramId,
+        invoicePayload: rateLimitOrder.invoicePayload,
+        totalAmountXtr: rateLimitOrder.totalXtr,
+        currency: "XTR",
+        telegramPaymentChargeId: "tg_p05_429_order"
+      });
+      const uncertainRes = await processOrderFulfillment(prisma, liveHttpAdapter, rateLimitOrder.id);
+      expect(uncertainRes.status).toBe("UNCERTAIN");
+      expect(postCount).toBe(1);
+      const retryBlocked = await processOrderFulfillment(prisma, liveHttpAdapter, rateLimitOrder.id);
+      expect(retryBlocked.status).toBe("UNCERTAIN");
+      expect(postCount).toBe(1);
+
+      // 4. reconcileOrderWithSupplier provenance mismatch (http item reconciled with mock adapter) fails closed with 0 reads
+      const mockAdapter = new MockStockLaraAdapter();
+      const provMismatch = await reconcileOrderWithSupplier(prisma, mockAdapter, rateLimitOrder.id);
+      expect(provMismatch.reconciled).toBe(false);
+      expect(provMismatch.message).toContain("provenance");
+      expect(getOrderCount).toBe(0);
+
+      // 5. Multi-item historical http order fails closed in reconcileOrderWithSupplier with 0 GET /order calls
+      const multiHttpOrder = await prisma.order.create({
+        data: {
+          orderNumber: "TV-P05-MULTI-HTTP",
+          userId: user.id,
+          status: "UNCERTAIN",
+          source: "MINIAPP",
+          totalXtr: 1400,
+          xtrUsdPayoutRate: 0.013,
+          estimatedGrossUsd: 18.2,
+          estimatedSupplierCostUsd: 8,
+          estimatedProfitUsd: 10.2,
+          invoicePayload: "inv-p05-multi",
+          idempotencyKey: "idem-p05-multi",
+          supplierOrderId: "sl_multi_ref",
+          items: {
+            create: [
+              {
+                productId: httpProd.id,
+                productTitleSnapshot: "A",
+                skuSnapshot: "A",
+                deliveryModeSnapshot: "INSTANT",
+                quantity: 1,
+                unitPriceXtr: 700,
+                unitSupplierCostUsd: 4,
+                lineTotalXtr: 700
+              },
+              {
+                productId: httpProd.id,
+                productTitleSnapshot: "B",
+                skuSnapshot: "B",
+                deliveryModeSnapshot: "INSTANT",
+                quantity: 1,
+                unitPriceXtr: 700,
+                unitSupplierCostUsd: 4,
+                lineTotalXtr: 700
+              }
+            ]
+          }
+        }
+      });
+      const multiRec = await reconcileOrderWithSupplier(prisma, liveHttpAdapter, multiHttpOrder.id);
+      expect(multiRec.reconciled).toBe(false);
+      expect(multiRec.message).toContain("Multi-item");
+      expect(getOrderCount).toBe(0);
+
+      // 6. Duplicate non-null supplierOrderId across two orders holds cleanly without calling GET /order
+      await prisma.order.update({
+        where: { id: rateLimitOrder.id },
+        data: { supplierOrderId: "sl_shared_dup_ref" }
+      });
+      await prisma.order.create({
+        data: {
+          orderNumber: "TV-P05-DUP-REF",
+          userId: user.id,
+          status: "FULFILLED",
+          source: "MINIAPP",
+          totalXtr: 700,
+          xtrUsdPayoutRate: 0.013,
+          estimatedGrossUsd: 9.1,
+          estimatedSupplierCostUsd: 4,
+          estimatedProfitUsd: 5.1,
+          invoicePayload: "inv-p05-dup-ref",
+          idempotencyKey: "idem-p05-dup-ref",
+          supplierOrderId: "sl_shared_dup_ref",
+          items: {
+            create: {
+              productId: httpProd.id,
+              productTitleSnapshot: "A",
+              skuSnapshot: "A",
+              deliveryModeSnapshot: "INSTANT",
+              quantity: 1,
+              unitPriceXtr: 700,
+              unitSupplierCostUsd: 4,
+              lineTotalXtr: 700
+            }
+          }
+        }
+      });
+      const dupRec = await reconcileOrderWithSupplier(prisma, liveHttpAdapter, rateLimitOrder.id);
+      expect(dupRec.reconciled).toBe(false);
+      expect(dupRec.message).toContain("Duplicate supplier order reference");
+      expect(getOrderCount).toBe(0);
+    } finally {
+      process.env = prevEnv;
+      resetEnvCache();
+    }
   });
 });
