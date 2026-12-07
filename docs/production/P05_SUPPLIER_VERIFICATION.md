@@ -10,7 +10,17 @@ The final [contract matrix](./P05_SUPPLIER_CONTRACT_MATRIX.md) separates documen
 
 ### Final verification results
 
-Pending final CI results on the final commit. Locally after the source edits: `pnpm build:packages`, `pnpm lint`, `pnpm typecheck`, non-Redis Vitest (56 passed) and `pnpm build` passed. Docker was unavailable for local PostgreSQL/Redis execution; `pnpm audit --audit-level high` could not reach the registry (EACCES). CI must establish the real 13-test PostgreSQL/Redis suite, dependency audit and Playwright status. The prior baseline was 52 ordinary + 13 real PG/Redis + 70 browser = 135 tests; final regressions add four unit tests and scenarios inside the existing real-PG test.
+The source commit `21d304b` passed [CI run 47849884002](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47849884002) on 2026-12-07:
+
+| Job | Result | Actual checks |
+|---|---|---|
+| [verify](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47849884002/job/146735439818) | **success** | Frozen lockfile install, package build, lint, typecheck, production build; Vitest 7 files / **56 passed**, Playwright **70 passed** |
+| [postgres-redis-worker](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47849884002/job/146735439762) | **success** | Disposable PostgreSQL 16 and Redis 7, tracked migrations, required real integration suite **13 passed** |
+| [dependency-audit](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47849884002/job/146735439257) | **success** | `pnpm audit --audit-level high`: **No known vulnerabilities found** |
+
+Total **139 passed**, with the original 135 preserved. Four new unit tests cover bounded/contradictory change pages, uncertain documented POST errors and a completed response with reference; the existing real-PG test adds retention-gap, saturation, initial-baseline, no-POST and recovery queue-failure scenarios. The existing prior-poll fixtures now set `lastPolledAt`; the recovery fixture supplies a valid catalog. No schema or dependency changes were made.
+
+Locally, `pnpm build:packages`, `pnpm lint`, `pnpm typecheck`, non-Redis Vitest (56 passed) and `pnpm build` passed. Docker was unavailable for local PostgreSQL/Redis execution; local audit could not reach the registry (EACCES). Local Playwright printed 70 successful cases but did not exit after teardown on Windows and was interrupted; the Linux CI job supplies the completed browser result. No live supplier calls, purchases, webhooks or Telegram ledger reads were made.
 
 ### Remaining launch blockers
 
