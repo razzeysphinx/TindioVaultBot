@@ -1471,7 +1471,7 @@ describe.skipIf(!(pgReady && redisReady))(
         expect(accMini.acceptedTermsAt).toEqual(accBot.acceptedTermsAt);
         expect(await prisma.termsAcceptance.count({ where: { userId: uA.id, revisionId: baseline.id } })).toBe(1);
 
-        // 2. Deterministic publish-first barrier holding FOR UPDATE on BusinessSetting blocks acceptCurrentTerms until commit, then rejects TERMS_CHANGED
+        // 2. Deterministic publish-first barrier holding FOR UPDATE on BusinessSetting blocks acceptCurrentTerms & createCheckoutOrder until commit, then rejects cleanly
         let unlockPublish!: () => void;
         const publishHold = new Promise<void>((res) => {
           unlockPublish = res;
@@ -1502,58 +1502,101 @@ describe.skipIf(!(pgReady && redisReady))(
           });
           return created;
         });
+        const publishObserved = txPublish.then(
+          (value) => ({ status: "fulfilled", value }) as const,
+          (reason) => ({ status: "rejected", reason }) as const
+        );
 
-        await Promise.race([
-          lockReady,
-          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Publish lock timeout")), 10_000))
-        ]);
-        const waitingAccept = acceptCurrentTerms(second, { userId: uB.id, revisionId: baseline.id, source: "BOT" });
-        const waitingPreCheck = (async () => {
-          const oWait = await createCheckoutOrder(second, {
+        let barrierTimer: ReturnType<typeof setTimeout> | undefined;
+        let waitingResults:
+          | Promise<
+              readonly [
+                PromiseSettledResult<Awaited<ReturnType<typeof acceptCurrentTerms>>>,
+                PromiseSettledResult<Awaited<ReturnType<typeof createCheckoutOrder>>>
+              ]
+            >
+          | undefined;
+        try {
+          await Promise.race([
+            lockReady,
+            publishObserved.then((res) => {
+              if (res.status === "rejected") throw res.reason;
+              throw new Error("Publication exited before acquiring lock");
+            }),
+            new Promise<never>((_, rej) => {
+              barrierTimer = setTimeout(() => rej(new Error("Publish lock timeout")), 10_000);
+            })
+          ]);
+          const waitingAccept = acceptCurrentTerms(second, {
+            userId: uB.id,
+            revisionId: baseline.id,
+            source: "BOT"
+          });
+          const waitingOrder = createCheckoutOrder(second, {
             userId: uA.id,
             items: [{ productId: product.id, quantity: 1 }],
             source: "BOT"
           });
-          return oWait;
-        })();
-        unlockPublish();
-        const publishedBarrierRev = await txPublish;
-        await expect(waitingAccept).rejects.toMatchObject({ code: "TERMS_CHANGED" });
-        // uA accepted baseline BEFORE txPublish committed or raced it: if createCheckoutOrder ran after commit it fails TERMS_NOT_ACCEPTED; if before, validatePreCheckout fails afterwards
-        const waitOrderRes = await Promise.allSettled([waitingPreCheck]);
-        if (waitOrderRes[0]?.status === "fulfilled") {
-          expect(
-            (
-              await validatePreCheckout(second, {
-                telegramId: uA.telegramId,
-                invoicePayload: waitOrderRes[0].value.invoicePayload,
-                totalAmountXtr: waitOrderRes[0].value.totalXtr,
-                currency: "XTR",
-                preCheckoutQueryId: "p04-barrier-pre"
-              })
-            ).ok
-          ).toBe(false);
-        } else {
-          expect(waitOrderRes[0].reason).toMatchObject({ code: "TERMS_NOT_ACCEPTED" });
+          // Attach handlers to BOTH promises before releasing the publication lock.
+          waitingResults = Promise.allSettled([waitingAccept, waitingOrder] as const);
+        } catch (err) {
+          if (barrierTimer !== undefined) {
+            clearTimeout(barrierTimer);
+            barrierTimer = undefined;
+          }
+          unlockPublish();
+          await Promise.allSettled([publishObserved, ...(waitingResults ? [waitingResults] : [])]);
+          throw err;
+        } finally {
+          if (barrierTimer !== undefined) clearTimeout(barrierTimer);
+          unlockPublish();
         }
 
-        // 3. No deadlocks when publishTerms, acceptCurrentTerms, and createCheckoutOrder execute concurrently across connections
-        await expect(
-          Promise.allSettled([
-            publishTerms(prisma, {
-              ...operator,
-              expectedRevisionId: publishedBarrierRev.id,
-              text: `${baseline.text}\nConcurrent deadlock stress test`,
-              reason: "Deadlock avoidance verification"
-            }),
-            acceptCurrentTerms(second, { userId: uB.id, revisionId: publishedBarrierRev.id, source: "MINIAPP" }),
-            createCheckoutOrder(second, {
-              userId: uA.id,
-              items: [{ productId: product.id, quantity: 1 }],
-              source: "MINIAPP"
-            })
-          ])
-        ).resolves.toBeDefined();
+        const [publishedResult, [acceptResult, orderResult]] = await Promise.all([
+          publishObserved,
+          waitingResults
+        ]);
+        if (publishedResult.status === "rejected") throw publishedResult.reason;
+        const publishedBarrierRev = publishedResult.value;
+        expect(acceptResult.status).toBe("rejected");
+        if (acceptResult.status !== "rejected") throw new Error("Stale terms acceptance unexpectedly succeeded");
+        expect(acceptResult.reason).toMatchObject({ code: "TERMS_CHANGED" });
+        // Publication holds the settings row exclusively before checkout begins.
+        // uA has accepted only the baseline, never the newly published revision.
+        expect(orderResult.status).toBe("rejected");
+        if (orderResult.status !== "rejected") throw new Error("Checkout unexpectedly accepted stale terms");
+        expect(orderResult.reason).toMatchObject({ code: "TERMS_NOT_ACCEPTED" });
+
+        // 3. No deadlocks and exact business outcomes when publishTerms, acceptCurrentTerms, and createCheckoutOrder execute concurrently across connections
+        const [publication, acceptance, checkout] = await Promise.allSettled([
+          publishTerms(prisma, {
+            ...operator,
+            expectedRevisionId: publishedBarrierRev.id,
+            text: `${baseline.text}\nConcurrent deadlock stress test`,
+            reason: "Deadlock avoidance verification"
+          }),
+          acceptCurrentTerms(second, {
+            userId: uB.id,
+            revisionId: publishedBarrierRev.id,
+            source: "MINIAPP"
+          }),
+          createCheckoutOrder(second, {
+            userId: uA.id,
+            items: [{ productId: product.id, quantity: 1 }],
+            source: "MINIAPP"
+          })
+        ] as const);
+        if (publication.status === "rejected") throw publication.reason;
+        expect(publication.value.id).not.toBe(publishedBarrierRev.id);
+        if (acceptance.status === "rejected") {
+          expect(acceptance.reason).toMatchObject({ code: "TERMS_CHANGED" });
+        } else {
+          expect(acceptance.value.revisionId).toBe(publishedBarrierRev.id);
+        }
+        expect(checkout.status).toBe("rejected");
+        if (checkout.status !== "rejected") throw new Error("Unaccepted checkout unexpectedly succeeded");
+        expect(checkout.reason).toMatchObject({ code: "TERMS_NOT_ACCEPTED" });
+        expect((await getCurrentTermsState(prisma, uA.id)).revision.id).toBe(publication.value.id);
       } finally {
         const cur = (await getCurrentTermsState(prisma, uA.id)).revision;
         if (cur.text !== baseline.text) {
