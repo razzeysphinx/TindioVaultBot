@@ -446,13 +446,13 @@ export function MiniAppShell() {
       banner.type === "success"
         ? "border-[var(--status-verified-border)] bg-verified-bg text-verified"
         : "border-[var(--status-danger-border)] bg-danger-bg text-danger",
-      cartError && "fixed inset-x-4 bottom-20 z-40 mx-auto max-w-sm shadow-lg"
+      cartError && "pointer-events-none fixed inset-x-4 bottom-20 z-40 mx-auto max-w-sm shadow-lg"
     )}>
       <div className="flex items-center gap-2">
         {banner.type === "success" ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <AlertCircle className="h-4 w-4 shrink-0" />}
         <span>{banner.text}</span>
       </div>
-      <button type="button" onClick={() => setBanner(null)} className="min-h-11 text-xs font-semibold underline">Dismiss</button>
+      <button type="button" onClick={() => setBanner(null)} className={cn("min-h-11 text-xs font-semibold underline", cartError && "pointer-events-auto")}>Dismiss</button>
     </div>
   );
 
