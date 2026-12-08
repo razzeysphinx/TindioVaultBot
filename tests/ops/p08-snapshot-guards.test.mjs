@@ -89,7 +89,7 @@ test('failed backup leaves zero accepted manifests or partial artifacts',async()
       ENABLE_LIVE_SUPPLIER_PURCHASES:'false',
       ENABLE_TELEGRAM_LEDGER_READS:'false',
       P08_BACKUP_DATABASE_URL:'postgresql://test:test@127.0.0.1:59999/tindiovault_p08_fixture_ci?schema=public',
-      P08_AGE_RECIPIENT:'age1'+'q'.repeat(59),
+      P08_AGE_RECIPIENT:'age1'+'q'.repeat(58),
       P08_BACKUP_DIR:backupDir,
     };
     const res=spawnSync(process.execPath,[path.join(scripts,'p08-backup.mjs')],{env,encoding:'utf8',timeout:15000});
@@ -133,6 +133,57 @@ test('restore rejects missing sourceEvidence, non-numeric sourceSystemId, and di
       });
       assert.notEqual(res.status,0);
       assert.equal((res.stdout||'').includes('P08_SNAPSHOT_EVIDENCE_MATCH'),false);
+    }
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+test('p08-backup recipient guard accepts exact classic and hybrid shapes and rejects malformed recipients, private identities, and unsupported types',async()=>{
+  const root=await mkdtemp(path.join(tmpdir(),'p08-recipient-guard-'));
+  try{
+    const baseEnv={
+      ...process.env,
+      P08_OPERATION_APPROVAL:'BACKUP',
+      P08_PRIVATE_MOCK_ONLY:'true',
+      ENABLE_LIVE_PAYMENTS:'false',
+      ENABLE_LIVE_SUPPLIER_PURCHASES:'false',
+      ENABLE_TELEGRAM_LEDGER_READS:'false',
+      P08_BACKUP_DATABASE_URL:'postgresql://test:test@127.0.0.1:59999/tindiovault_p08_fixture_ci?schema=public',
+    };
+    const exists=async(p)=>readdir(p).then(()=>true,()=>false);
+    const validClassic='age1'+'q'.repeat(58);
+    const validHybrid='age1pq1'+'q'.repeat(1952);
+    for(const [label,recipient] of [['classic',validClassic],['hybrid',validHybrid]]){
+      const dir=path.join(root,'accepted-'+label);
+      const res=spawnSync(process.execPath,[path.join(scripts,'p08-backup.mjs')],{env:{...baseEnv,P08_AGE_RECIPIENT:recipient,P08_BACKUP_DIR:dir},encoding:'utf8',timeout:15000});
+      assert.notEqual(res.status,0);
+      assert.equal(await exists(dir),true,`Expected accepted ${label} recipient shape to proceed past validation`);
+      assert.deepEqual(await readdir(dir),[]);
+    }
+    const rejected=[
+      '',
+      '   ',
+      'age1'+'q'.repeat(57),
+      'age1'+'q'.repeat(59),
+      'age1pq1'+'q'.repeat(1951),
+      'age1pq1'+'q'.repeat(1953),
+      'age11'+'q'.repeat(57),
+      'age1b'+'q'.repeat(57),
+      'age1i'+'q'.repeat(57),
+      'age1o'+'q'.repeat(57),
+      'age1Q'+'q'.repeat(57),
+      'age1pq1o'+'q'.repeat(1951),
+      'AGE1'+'Q'.repeat(58),
+      'AGE1PQ1'+'Q'.repeat(1952),
+      'AGE-SECRET-KEY-1'+'Q'.repeat(58),
+      'AGE-SECRET-KEY-PQ-1'+'Q'.repeat(58),
+      'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyValueNotReal000000000000000000',
+      'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQMockRecipient',
+      'age1plugin1'+'q'.repeat(58),
+    ];
+    for(let i=0;i<rejected.length;i++){
+      const dir=path.join(root,'rejected-'+i);
+      const res=spawnSync(process.execPath,[path.join(scripts,'p08-backup.mjs')],{env:{...baseEnv,P08_AGE_RECIPIENT:rejected[i],P08_BACKUP_DIR:dir},encoding:'utf8',timeout:10000});
+      assert.notEqual(res.status,0);
+      assert.equal(await exists(dir),false,`Expected rejected recipient index ${i} to fail before mkdir`);
     }
   }finally{await rm(root,{recursive:true,force:true});}
 });

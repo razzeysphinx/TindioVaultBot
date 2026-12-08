@@ -97,7 +97,7 @@ JS
 
 # Failed backup pipeline must not leave an accepted manifest or partial archive.
 mkdir -p "$scratch/failed-backup"
-if P08_OPERATION_APPROVAL=BACKUP P08_BACKUP_DIR="$scratch/failed-backup" P08_AGE_RECIPIENT='age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' node scripts/p08-backup.mjs >"$scratch/failed-backup.out" 2>&1; then echo 'Invalid recipient backup succeeded'; exit 1; fi
+if P08_OPERATION_APPROVAL=BACKUP P08_BACKUP_DIR="$scratch/failed-backup" P08_AGE_RECIPIENT='age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq' node scripts/p08-backup.mjs >"$scratch/failed-backup.out" 2>&1; then echo 'Invalid recipient backup succeeded'; exit 1; fi
 [[ -z "$(find "$scratch/failed-backup" -mindepth 1 -print -quit)" ]]
 if P08_BACKUP_DIR="$scratch/failed-backup" P08_BACKUP_MAX_AGE_HOURS=8 node scripts/p08-backup-freshness.mjs >"$scratch/failed-freshness.out" 2>&1; then echo 'Empty failed backup dir passed freshness check'; exit 1; fi
 echo P08_FAILED_PIPELINE_NO_MANIFEST_OK

@@ -7,7 +7,16 @@ import {requireApproval,pgEnv,child,pipePair,sha256} from './p08-backup-common.m
 import {withSnapshot,captureEvidence} from './p08-snapshot-evidence.mjs';
 async function main(){
   requireApproval('BACKUP');const pg=pgEnv(process.env.P08_BACKUP_DATABASE_URL,'backup');
-  const recipient=process.env.P08_AGE_RECIPIENT??'';if(!/^age1[0-9a-z]{50,100}$/.test(recipient))throw Error('Valid age X25519 recipient required');
+  const recipient = process.env.P08_AGE_RECIPIENT ?? '';
+  const classicRecipient = /^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$/;
+  const hybridRecipient = /^age1pq1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{1952}$/;
+
+  if (
+    !classicRecipient.test(recipient) &&
+    !hybridRecipient.test(recipient)
+  ) {
+    throw Error('Valid native age recipient required');
+  }
   const dir=process.env.P08_BACKUP_DIR;if(!dir||!path.isAbsolute(dir))throw Error('Private absolute backup directory required');
   // Owner must place it outside repository and outside publicly synchronized folders.
   const relative=path.relative(process.cwd(),dir);if(!relative||(!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative)))throw Error('Backup directory must be outside current repository');

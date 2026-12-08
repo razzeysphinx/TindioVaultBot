@@ -112,6 +112,7 @@ jobs:
           node --check scripts/p08-snapshot-evidence.mjs
           bash -n scripts/p08-recovery-drill.sh
           bash -n scripts/p08-p07-snapshot-drill.sh
+          bash -n scripts/p08-age-v14-drill.sh
       - name: Required real PostgreSQL and Redis worker tests
         run: pnpm exec vitest run tests/integration/bullmq-redis.integration.test.ts
       - name: P08 backup guard unit tests
@@ -128,6 +129,19 @@ jobs:
         env:
           P08_DISPOSABLE_CI_DRILL: "true"
         run: bash scripts/p08-recovery-drill.sh
+      - name: Install verified age v1.4.0 release for compatibility drill
+        run: |
+          mkdir -p "$RUNNER_TEMP/age-v14"
+          curl -fsSL -o "$RUNNER_TEMP/age-v1.4.0-linux-amd64.tar.gz" "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz"
+          echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  $RUNNER_TEMP/age-v1.4.0-linux-amd64.tar.gz" | sha256sum --check --strict -
+          tar -xzf "$RUNNER_TEMP/age-v1.4.0-linux-amd64.tar.gz" -C "$RUNNER_TEMP/age-v14"
+          "$RUNNER_TEMP/age-v14/age/age" --version
+          "$RUNNER_TEMP/age-v14/age/age-keygen" -h >/dev/null
+      - name: Required age v1.4.0 hybrid and legacy compatibility drill
+        env:
+          P08_DISPOSABLE_CI_DRILL: "true"
+          P08_AGE_V14_BIN_DIR: ${{ runner.temp }}/age-v14/age
+        run: bash scripts/p08-age-v14-drill.sh
 
   dependency-audit:
     runs-on: ubuntu-latest
