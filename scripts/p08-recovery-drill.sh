@@ -7,6 +7,21 @@ umask 077
 [[ "${DATABASE_URL:-}" == 'postgresql://postgres:postgres@127.0.0.1:5432/tindiovault?schema=public' ]] || { echo 'Unexpected CI DB config'; exit 1; }
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+# The runner's default PostgreSQL client may be newer than the PG16 service.
+# Use PG16 dump/restore binaries from the already-pulled disposable service image.
+mkdir -p "$scratch/pg-client"
+for tool in pg_dump pg_restore; do
+  cat > "$scratch/pg-client/$tool" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+exec docker run --rm -i --network host \
+  -e PGHOST -e PGPORT -e PGDATABASE -e PGUSER -e PGPASSWORD \
+  -e PGSSLMODE -e PGCONNECT_TIMEOUT -e PGAPPNAME \
+  postgres:16 "$(basename "$0")" "$@"
+EOF
+  chmod 700 "$scratch/pg-client/$tool"
+done
+export PATH="$scratch/pg-client:$PATH"
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=postgres
 export ENABLE_LIVE_PAYMENTS=false ENABLE_LIVE_SUPPLIER_PURCHASES=false ENABLE_TELEGRAM_LEDGER_READS=false SUPPLIER_ADAPTER_MODE=mock
 export TINDIOVAULT_MOCK_STAGING=false TINDIOVAULT_HOSTED_TEST=false
