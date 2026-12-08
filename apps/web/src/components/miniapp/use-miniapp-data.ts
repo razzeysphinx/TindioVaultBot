@@ -48,6 +48,10 @@ export function useMiniAppData(tab: MiniTab, profileOpen: boolean) {
   const [products, setProducts] = React.useState<MiniAppProduct[]>([]);
   const [cart, setCart] = React.useState<MiniAppCart>(emptyCart);
   const coreRefresh = React.useRef<AbortController | null>(null);
+  const invalidateCoreRefresh = React.useCallback(() => {
+    coreRefresh.current?.abort();
+    coreRefresh.current = null;
+  }, []);
 
   const apiFetch: ApiFetch = React.useCallback(async <T,>(url: string, init?: RequestInit, overrideInitData?: string) => {
     const signed = overrideInitData ?? token.current;
@@ -145,7 +149,7 @@ export function useMiniAppData(tab: MiniTab, profileOpen: boolean) {
   }, [refreshCore, refreshOrders]);
 
   return { initData, loading, error, retryConnection, refreshError, refreshCore, apiFetch,
-    bootstrap, setBootstrap, products, setProducts, cart, setCart,
+    invalidateCoreRefresh, bootstrap, setBootstrap, products, setProducts, cart, setCart,
     orders: orders.items, ordersStatus: orders.status, refreshOrders,
     tickets: tickets.items, ticketsStatus: tickets.status, refreshTickets: tickets.refresh,
     loadAllData };

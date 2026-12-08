@@ -1,13 +1,118 @@
 "use client";
+import * as React from "react";
 import { Minus, Plus, RefreshCw, ShoppingCart, Star, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatXtr } from "@/lib/utils";
-import type { MiniAppBootstrap, MiniAppCart } from "./types";
+import type { MiniAppBootstrap, MiniAppCart, MiniAppCartItem } from "./types";
+
+function CartQuantityControl({ item, cap, disabled, onQuantity }: {
+  item: MiniAppCartItem; cap: number; disabled: boolean;
+  onQuantity: (productId: string, quantity: number) => Promise<boolean>;
+}) {
+  const [editing, setEditing] = React.useState(false);
+  const [draft, setDraft] = React.useState("");
+  const [pending, setPending] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const lock = React.useRef(false);
+  const input = React.useRef<HTMLInputElement>(null);
+  const editButton = React.useRef<HTMLButtonElement>(null);
+  React.useEffect(() => {
+    if (editing) {
+      input.current?.focus();
+      input.current?.select();
+    }
+  }, [editing]);
+
+  function start() {
+    if (disabled || !item.available || lock.current) return;
+    setDraft(String(item.quantity));
+    setError(null);
+    setEditing(true);
+  }
+
+  function cancel() {
+    setDraft(String(item.quantity));
+    setError(null);
+    setEditing(false);
+    requestAnimationFrame(() => editButton.current?.focus());
+  }
+
+  async function commit(restoreFocus = false, fromBlur = false) {
+    if (lock.current || !editing) return;
+    if (!/^[1-9]\d*$/.test(draft) || !Number.isSafeInteger(Number(draft)) || Number(draft) > cap) {
+      setError(`Enter a whole quantity from 1 to ${cap}.`);
+      if (fromBlur) setEditing(false);
+      else input.current?.focus();
+      return;
+    }
+    const quantity = Number(draft);
+    setError(null);
+    setEditing(false);
+    if (quantity === item.quantity) {
+      if (restoreFocus) requestAnimationFrame(() => editButton.current?.focus());
+      return;
+    }
+    lock.current = true;
+    setPending(true);
+    try {
+      await onQuantity(item.productId, quantity);
+    } finally {
+      lock.current = false;
+      setPending(false);
+      if (restoreFocus) requestAnimationFrame(() => editButton.current?.focus());
+    }
+  }
+
+  async function step(quantity: number) {
+    if (lock.current || editing || disabled) return;
+    lock.current = true;
+    setPending(true);
+    setError(null);
+    try {
+      await onQuantity(item.productId, quantity);
+    } finally {
+      lock.current = false;
+      setPending(false);
+    }
+  }
+
+  return <>
+    <div className="flex items-center gap-1">
+      <Button variant="outline" size="icon" disabled={disabled || pending || editing || item.quantity <= 1}
+        aria-label={`Decrease quantity for ${item.product.title}`} onClick={() => void step(item.quantity - 1)}>
+        <Minus aria-hidden="true" className="h-4 w-4" />
+      </Button>
+      {editing ? (
+        <input ref={input} type="text" inputMode="numeric" pattern="[0-9]*" value={draft}
+          aria-label={`Quantity for ${item.product.title}`} aria-invalid={Boolean(error)}
+          className="h-11 w-11 rounded-lg border border-hairline bg-surface text-center text-sm font-semibold tabular-nums text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          onChange={event => { setDraft(event.target.value); setError(null); }}
+          onKeyDown={event => {
+            if (event.key === "Enter") { event.preventDefault(); void commit(true); }
+            if (event.key === "Escape") { event.preventDefault(); cancel(); }
+          }}
+          onBlur={() => void commit(false, true)} />
+      ) : (
+        <button ref={editButton} type="button" disabled={disabled || pending || !item.available}
+          aria-label={`Edit quantity for ${item.product.title}`}
+          className="h-11 w-11 rounded-lg text-center text-sm font-semibold tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+          onClick={start}>{item.quantity}</button>
+      )}
+      <Button variant="outline" size="icon" disabled={disabled || pending || editing || !item.available || item.quantity >= cap}
+        aria-label={`Increase quantity for ${item.product.title}`} onClick={() => void step(item.quantity + 1)}>
+        <Plus aria-hidden="true" className="h-4 w-4" />
+      </Button>
+    </div>
+    {error && <div role="alert" className="fixed inset-x-4 bottom-20 z-40 mx-auto max-w-sm rounded-lg border border-[var(--status-danger-border)] bg-danger-bg p-3 text-sm text-danger shadow-lg">
+      {error} <button type="button" className="min-h-11 px-2 font-semibold underline" onClick={() => setError(null)}>Dismiss</button>
+    </div>}
+  </>;
+}
 
 export function CartScreen({ cart, bootstrap, busy, checkoutHeld, hasPendingCheckout = false, onQuantity, onAccept, onCheckout, onBrowse, onRefresh }: {
   cart: MiniAppCart; bootstrap: MiniAppBootstrap; busy: boolean; checkoutHeld: boolean; hasPendingCheckout?: boolean;
-  onQuantity: (productId: string, quantity: number) => void;
+  onQuantity: (productId: string, quantity: number) => Promise<boolean>;
   onAccept: () => void; onCheckout: () => void; onBrowse: () => void; onRefresh: () => void;
 }) {
   const liveSupplier = bootstrap.flags.isLiveSupplierMode;
@@ -43,11 +148,7 @@ export function CartScreen({ cart, bootstrap, busy, checkoutHeld, hasPendingChec
                   {!item.available && <Badge variant="danger">Unavailable</Badge>}
                 </div>
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
-                  <div className="flex items-center gap-1">
-                    <Button variant="outline" size="icon" disabled={disabled || item.quantity <= 1} aria-label={`Decrease quantity for ${item.product.title}`} onClick={() => onQuantity(item.productId, item.quantity - 1)}><Minus aria-hidden="true" className="h-4 w-4" /></Button>
-                    <span className="min-w-8 text-center text-sm font-semibold tabular-nums">{item.quantity}</span>
-                    <Button variant="outline" size="icon" disabled={disabled || !item.available || item.quantity >= cap} aria-label={`Increase quantity for ${item.product.title}`} onClick={() => onQuantity(item.productId, item.quantity + 1)}><Plus aria-hidden="true" className="h-4 w-4" /></Button>
-                  </div>
+                  <CartQuantityControl item={item} cap={cap} disabled={disabled} onQuantity={onQuantity} />
                   <span className="font-semibold tabular-nums [overflow-wrap:anywhere]">{formatXtr(item.lineTotalXtr)}</span>
                 </div>
               </article>;

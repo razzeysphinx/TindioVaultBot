@@ -1,5 +1,9 @@
 # Production P07 Private Telegram Beta Controls & Device Verification — TindioVault
 
+## P07D cart device finding — 2026-12-08
+
+The owner reported that shared cart data, customer identity and database persistence worked across Telegram mobile and desktop. Device versions and a separate iOS/Android breakdown were not supplied, so the device matrix below is not independently marked complete. The owner also observed that every quantity adjustment inserted a green `Cart updated` banner above the cart, moving the layout, and that quantity was a non-editable span. This hotfix removes routine success banners, adds an accessible direct quantity editor with server-confirmed updates, keeps cart errors out of the layout flow, and prevents an older store refresh from replacing a confirmed cart mutation. Live payments and supplier purchases stay disabled; no deployment or physical-device rerun was performed by the engineering agent.
+
 ## Railway Worker Dockerfile hotfix evidence — 2026-12-08
 
 The owner reported a Railway staging deployment attempt after the engineering verification below. Railway's Worker service was configured for `Dockerfile.worker`, but the build log showed `Dockerfile.bot` and runtime preflight failed at `P07_PREFLIGHT_FAILED stage=FILES`. Root `railway.json` selected the Bot Dockerfile and overrode the service setting. The root file is renamed to `railway.bot.json`; Railway services must explicitly select their own Dockerfile paths. CI now rejects root `railway.json`/`railway.toml`, checks Bot/Worker mappings and checks `/app/scripts/p06-staging-init.mjs` inside the built Worker image. This owner-reported attempt supersedes the earlier claim below that no Railway deployment was attempted; it does not establish a successful hosted rollout or physical-device verification. No Railway deployment, credential change, purchase or Telegram ledger access was performed by this hotfix.

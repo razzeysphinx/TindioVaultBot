@@ -55,7 +55,7 @@ export function MiniAppShell() {
   const [tab, setTab] = React.useState<MiniTab>("home");
   const [showProfileModal, setShowProfileModal] = React.useState(false);
   const [banner, setBanner] = React.useState<{ type: "success" | "error"; text: string } | null>(null);
-  const { loading, error, retryConnection, refreshError, refreshCore, apiFetch,
+  const { loading, error, retryConnection, refreshError, refreshCore, invalidateCoreRefresh, apiFetch,
     bootstrap, cart, setCart,
     orders, ordersStatus, refreshOrders, tickets, ticketsStatus, refreshTickets, loadAllData } = useMiniAppData(tab, showProfileModal);
   const pendingCheckout = bootstrap?.pendingCheckout ?? null;
@@ -121,12 +121,13 @@ export function MiniAppShell() {
     mutationLock.current = true;
     setBusyAction(`cart:${productId}`);
     setBanner(null);
+    invalidateCoreRefresh();
     try {
       const res = await apiFetch<{ cart: MiniAppCart }>("/api/miniapp/cart", {
         method: "PUT", body: JSON.stringify({ productId, quantity })
       });
+      invalidateCoreRefresh();
       setCart(res.cart);
-      if (quantity > 0) setBanner({ type: "success", text: "Cart updated" });
       return true;
     } catch (err) {
       setBanner({ type: "error", text: err instanceof Error ? err.message : "Unable to update cart" });
@@ -438,6 +439,22 @@ export function MiniAppShell() {
   }
 
   const currentTermsAccepted = Boolean(bootstrap.user.acceptedTermsAt && bootstrap.user.acceptedTermsVersion === bootstrap.brand.termsVersion);
+  const cartError = banner?.type === "error" && tab === "cart";
+  const bannerElement = banner && (
+    <div role="status" aria-live="polite" className={cn(
+      "flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm",
+      banner.type === "success"
+        ? "border-[var(--status-verified-border)] bg-verified-bg text-verified"
+        : "border-[var(--status-danger-border)] bg-danger-bg text-danger",
+      cartError && "fixed inset-x-4 bottom-20 z-40 mx-auto max-w-sm shadow-lg"
+    )}>
+      <div className="flex items-center gap-2">
+        {banner.type === "success" ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <AlertCircle className="h-4 w-4 shrink-0" />}
+        <span>{banner.text}</span>
+      </div>
+      <button type="button" onClick={() => setBanner(null)} className="min-h-11 text-xs font-semibold underline">Dismiss</button>
+    </div>
+  );
 
   return (
     <div className="tg-miniapp-shell tv-store-viewport tv-store-shell bg-canvas text-ink">
@@ -509,34 +526,7 @@ export function MiniAppShell() {
           {heldOrder ? <Button variant="outline" disabled={checkingPayment || busyAction !== null} onClick={() => { void checkPayment(heldOrder); }}>{checkingPayment ? "Checking…" : "Check payment status"}</Button>
             : <Button variant="ghost" size="sm" onClick={() => setPaymentNotice(null)}>Dismiss payment notice</Button>}
         </div>}
-        {banner && (
-          <div
-            role="status"
-            aria-live="polite"
-            className={cn(
-              "flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm",
-              banner.type === "success"
-                ? "border-[var(--status-verified-border)] bg-verified-bg text-verified"
-                : "border-[var(--status-danger-border)] bg-danger-bg text-danger"
-            )}
-          >
-            <div className="flex items-center gap-2">
-              {banner.type === "success" ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-              ) : (
-                <AlertCircle className="h-4 w-4 shrink-0" />
-              )}
-              <span>{banner.text}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setBanner(null)}
-              className="text-xs font-semibold underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
+        {!cartError && bannerElement}
 
         {/* HOME TAB */}
         {tab === "home" && (
@@ -555,7 +545,7 @@ export function MiniAppShell() {
         {/* CART TAB */}
         {tab === "cart" && (
           <CartScreen cart={cart} bootstrap={bootstrap} busy={busyAction !== null || checkingPayment}
-            checkoutHeld={Boolean(heldOrder)} hasPendingCheckout={Boolean(pendingCheckout)} onQuantity={(id, quantity) => { void updateCartQty(id, quantity); }}
+            checkoutHeld={Boolean(heldOrder)} hasPendingCheckout={Boolean(pendingCheckout)} onQuantity={updateCartQty}
             onAccept={() => { void handleAcceptTerms(); }} onCheckout={() => { void handleCheckout(); }}
             onBrowse={() => browseCatalog()} onRefresh={() => { void refreshCore(); }} />
         )}
@@ -576,6 +566,8 @@ export function MiniAppShell() {
           linkedOrder={linkedOrder} onCategory={setTicketCategory} onSubject={setTicketSubject} onMessage={setTicketMessage}
           onUnlink={() => setLinkedOrder(null)} onSubmit={handleCreateTicket} onRefresh={() => void refreshTickets()} />}
       </main>
+
+      {cartError && bannerElement}
 
       <StoreNavigation tab={tab} quantity={cart.totalQuantity} onNavigate={setTab} />
 
