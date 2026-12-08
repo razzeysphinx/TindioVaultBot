@@ -1,19 +1,32 @@
 # Production P07 Private Telegram Beta Controls & Device Verification — TindioVault
 
+## P07 private-staging closure — 2026-12-08 (UTC)
+
+**Disposition:** Engineering and the tested private-staging scope are accepted at application commit `d4895954a86461de19558658867241e5e2ff6398`. The full physical-device matrix remains incomplete. P08 engineering may proceed under its own authorization; public commercial launch remains blocked. This dated closure supersedes the earlier `NOT_DEPLOYED` / `NOT_RUN` hosted-status claims below without erasing their historical context.
+
+- [CI run 47987515958](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/47987515958) passed all four jobs: `verify`, `postgres-redis-worker`, `dependency-audit`, and `staging-container-smoke`. The suite passed **159 tests** (64 ordinary, 16 PostgreSQL/Redis, 79 Playwright), including nine cart regressions. The audit found no known vulnerabilities; CI verified `P06_CONTAINER_SMOKE_OK`, `P07_HOSTED_ACCESS_SMOKE_OK`, and `RAILWAY_SERVICE_CONFIG_OK`.
+- An isolated private mock Railway project hosted the tested Web and Worker commit. At the final status check, Web, Worker, PostgreSQL, and Redis were online with one running replica each, zero crashed replicas, zero pending changes, and no active warning or critical notifications. PostgreSQL and Redis deployments were unchanged by the hotfixes. Earlier failed deployments remain part of the record. The platform's “production” label does not authorize public commercial use.
+- The Web-only cart hotfix deployed successfully: build, server startup, and a subsequent internal health check passed after an initial startup connection refusal resolved. The owner reported successful device retesting and completion of the remaining functional checklist. The owner kept the eventual official Telegram bot for invite-only testing, registered its webhook, and verified bot identity; it must remain private while this staging test continues.
+- The owner-approved Worker-only patch changed `startCommand` to `node apps/worker/dist/worker.js`, `restartPolicyType` to `ON_FAILURE`, and `restartPolicyMaxRetries` to `3`; the pre-deploy command remained empty. Deployment succeeded at 05:18:24 UTC. Its runtime log at 05:18:23 UTC reported `TindioVault worker started (adapter=mock, livePurchases=false)` with no errors or initialization markers in the inspected logs. The settled response confirmed the command and retry count but omitted policy type, so `ON_FAILURE` is verified only in the staged patch, not by a crash test. Deployment metadata reports `d489595`; the source configuration commit field still reports `3535081`. No initializer, migration, or demo reseeding was requested.
+- Earlier owner-executed hosted checks passed 18/18 with corroborating request logs: health, noindex, blocked admin, absent or invalid authentication, outsider denial, signed tester fixture access, disabled dev simulation, and webhook validation. Local HMAC fixtures are not physical WebView tests. Available staging HTTP history spans deployments: 42 successful cart PUTs, 13 catalog GETs, one terms acceptance POST, one support POST, three support GETs, and twelve bootstrap GETs. One catalog request returned HTTP 499. These counts do not independently prove every UI interaction or support-ticket persistence.
+- The owner reported cross-device identity and cart persistence on Telegram mobile and desktop and successful hotfix retesting. Original P07 desktop screenshots showed Mini App access, catalog, cart calculations, versioned terms, visually disabled checkout, and support form. Mobile screenshots and separate Android/iOS client-version evidence were unavailable. No real Stars invoice, payment, supplier purchase, or fulfillment was exercised.
+
+Private staging retains hosted access restrictions and mock safety switches. No credentials were changed or retrieved during Worker normalization. Live payment, supplier, and ledger switches were not changed by either hotfix; their current secret values were not re-read. The Worker runtime confirms mock adapter and disabled live purchases. No database or volume changes, paid-plan upgrade, public production deployment, or master merge occurred in the closure work.
+
 ## P07D cart device finding — 2026-12-08
 
-The owner reported that shared cart data, customer identity and database persistence worked across Telegram mobile and desktop. Device versions and a separate iOS/Android breakdown were not supplied, so the device matrix below is not independently marked complete. The owner also observed that every quantity adjustment inserted a green `Cart updated` banner above the cart, moving the layout, and that quantity was a non-editable span. This hotfix removes routine success banners, adds an accessible direct quantity editor with server-confirmed updates, keeps cart errors out of the layout flow, and prevents an older store refresh from replacing a confirmed cart mutation. Live payments and supplier purchases stay disabled; no deployment or physical-device rerun was performed by the engineering agent.
+The owner reported that shared cart data, customer identity and database persistence worked across Telegram mobile and desktop. Device versions and a separate iOS/Android breakdown were not supplied, so the device matrix below is not independently marked complete. The owner also observed that every quantity adjustment inserted a green `Cart updated` banner above the cart, moving the layout, and that quantity was a non-editable span. This hotfix removes routine success banners, adds an accessible direct quantity editor with server-confirmed updates, keeps cart errors out of the layout flow, and prevents an older store refresh from replacing a confirmed cart mutation. The engineering agent did not deploy or perform a physical-device rerun; the later owner-reported retest and hosted deployment are recorded in the closure above. Live payments and supplier purchases stay disabled.
 
 ## Railway Worker Dockerfile hotfix evidence — 2026-12-08
 
-The owner reported a Railway staging deployment attempt after the engineering verification below. Railway's Worker service was configured for `Dockerfile.worker`, but the build log showed `Dockerfile.bot` and runtime preflight failed at `P07_PREFLIGHT_FAILED stage=FILES`. Root `railway.json` selected the Bot Dockerfile and overrode the service setting. The root file is renamed to `railway.bot.json`; Railway services must explicitly select their own Dockerfile paths. CI now rejects root `railway.json`/`railway.toml`, checks Bot/Worker mappings and checks `/app/scripts/p06-staging-init.mjs` inside the built Worker image. This owner-reported attempt supersedes the earlier claim below that no Railway deployment was attempted; it does not establish a successful hosted rollout or physical-device verification. No Railway deployment, credential change, purchase or Telegram ledger access was performed by this hotfix.
+The owner reported a Railway staging deployment attempt after the engineering verification below. Railway's Worker service was configured for `Dockerfile.worker`, but the build log showed `Dockerfile.bot` and runtime preflight failed at `P07_PREFLIGHT_FAILED stage=FILES`. Root `railway.json` selected the Bot Dockerfile and overrode the service setting. The root file is renamed to `railway.bot.json`; Railway services must explicitly select their own Dockerfile paths. CI now rejects root `railway.json`/`railway.toml`, checks Bot/Worker mappings and checks `/app/scripts/p06-staging-init.mjs` inside the built Worker image. This historical failure was followed by the successful private hosted rollout recorded above. The engineering hotfix itself did not deploy Railway, change credentials, make purchases, or access the Telegram ledger.
 
 - **Branch:** `production/07-telegram-device-testing`
 - **Baseline:** `891adcb83689a144974db038d867caed55d521e5` (`891adcb`, `production/06-staging-infrastructure`)
 - **Code & Test Commits:** `f56d6e7` (hosted-test env guards, Mini App & admin lockout, Next middleware, bot allowlist & webhook init recovery), `56117a2` (owner test-bot setup CLI, hosted smoke overlay/script, CI step), `bef7706` (unit, middleware, webhook retry & bot allowlist integration tests)
 - **Gate Status Disclosure:**
   - **Gate A (Engineering & Container Access Controls):** **Complete & CI-verified** (`bef7706`).
-  - **Gate B (Hosted Deployment & Physical Device Verification):** **`NOT_DEPLOYED` / `NOT_RUN`** — No Railway project or database provisioned, no subscriptions/billing initiated, no real Telegram bot created or webhook registered, and zero physical Android/iOS/Desktop Telegram client tests run by the engineering agent.
+  - **Gate B (Hosted Deployment & Physical Device Verification):** **Private mock staging deployed; tested scope accepted, device matrix incomplete.** The owner provisioned and tested the hosted environment and registered the invite-only bot webhook. Desktop Telegram has screenshot evidence on the original P07 version and an owner-reported hotfix retest; mobile Telegram cross-device behavior and hotfix retest are owner-reported, with OS unspecified. Separate Android and iOS cases remain undocumented. The original engineering agent did not perform these hosted or physical-device actions.
 - **Safety Posture:** `ENABLE_LIVE_PAYMENTS=false`, `ENABLE_LIVE_SUPPLIER_PURCHASES=false`, `ENABLE_TELEGRAM_LEDGER_READS=false`, `SUPPLIER_ADAPTER_MODE=mock`, `SUPPLIER_API_DOCS_VERIFIED=false`, `SUPPLIER_LIVE_CONTRACT_CONFIRMED=false`, `SUPPLIER_CATALOG_COMPLETE_CONFIRMED=false`, `ALLOW_DEV_INITDATA_BYPASS=false`. **NOT production-ready; no payments or fulfillment claims apply on real Telegram.**
 
 ---
@@ -65,24 +78,27 @@ Code and test commit `bef7706ec330e8228181eee6562b6fbf27821f41` passed **[CI Run
 
 ---
 
-## 4. Gate B — Hosted Staging & Physical Device Matrix (`NOT_DEPLOYED` / `NOT_RUN`)
+## 4. Gate B — Hosted Staging & Physical Device Matrix (2026-12-08 closure)
 
-Owner executes Railway deployment + `scripts/p07-test-bot.mjs` manually per Sections 6–8 of the P07 runbook **only after** verifying private billing limits, fresh `tindiovault_staging` DB, private Redis (`noeviction` + AOF), distinct test bot (`webhook` mode, `/setjoingroups` disabled, no payment provider), and verified allowlist IDs.
+The owner deployed and checked private mock staging. The eventual official Telegram bot was retained for invite-only tests, with its webhook registered and identity verified. The earlier `NOT_DEPLOYED` / `NOT_RUN` matrix represented the engineering handoff before owner execution; it is superseded by this dated evidence. The owner has not supplied a complete versioned physical-device matrix.
 
-| Surface / Device | Tester Pseudonym | OS / Telegram Client Version | UTC Date | Branch / Commit SHA | Status | Evidence / Notes |
-|---|---|---|---|---|---|---|
-| Hosted Railway Web + Worker (`tindiovault_staging`) | Owner (Pending) | Railway Managed Containers | — | — | **`NOT_DEPLOYED`** | Zero cloud services created by engineering agent |
-| Physical Android Telegram Client | Owner / Tester (Pending) | — | — | — | **`NOT_RUN`** | Pending Gate B owner execution |
-| Physical iOS Telegram Client | Owner / Tester (Pending) | — | — | — | **`NOT_RUN`** | Pending Gate B owner execution |
-| Desktop Telegram Client | Owner / Tester (Pending) | — | — | — | **`NOT_RUN`** | Pending Gate B owner execution |
+| Surface / Device | Result | Evidence / Limitation |
+|---|---|---|
+| Hosted Railway Web + Worker | **PASS — private mock staging** | Tested commit in deployment metadata; build, startup, health and service status verified; earlier failures retained above |
+| Desktop Telegram | **PASS — tested scope** | Owner screenshots on original P07 version and owner-reported hotfix retest; OS and client versions unspecified |
+| Mobile Telegram (OS unspecified) | **OWNER_REPORTED_PASS — tested scope** | Owner confirmed cross-device identity and cart persistence and reported hotfix working; screenshots unavailable |
+| Android separately | **NOT DOCUMENTED** | No separate device/version evidence |
+| iOS separately | **NOT DOCUMENTED** | No separate device/version evidence |
+
+Deferred device coverage includes theme, safe area, keyboard and network recovery checks, shared order synchronization, and any unrecorded device cases. General owner confirmations do not independently prove each case.
 
 ---
 
 ## 5. Remaining Launch Blockers & Rollback Policy
 
-- **Remaining Blockers Prior to P08 / Production:**
-  1. Owner execution of Gate B (Railway staging provisioning, test bot `discover` / `configure` / `inspect`, public health & negative auth verification, Android/iOS/Desktop WebView checks, cross-device shared cart/order check, and final webhook cleanup if stopping staging).
-  2. P05 unresolved Stock Lara written contract guarantees + owner credential re-rotation (`P05_SUPPLIER_CONTRACT_MATRIX.md`).
-  3. P08 distributed shared Redis rate limiting across admin/login endpoints before any HTTP admin surface is enabled, PostgreSQL backup/restore & `DELIVERY_ENCRYPTION_KEY` recovery drills, Redis 61s quota outage alerting, and branch protection across all 4 CI jobs.
-  4. P09 owner legal review of Terms and final go/no-go live approval.
+- **Remaining blockers before public commercial launch:**
+  1. Android/iOS-specific versioned evidence and deferred theme, safe-area, keyboard, network-recovery and shared-order checks; confirm bot settings and owner-controlled support contact. Remove the webhook if private staging stops.
+  2. P05 unresolved Stock Lara written contract guarantees and owner credential re-rotation (`P05_SUPPLIER_CONTRACT_MATRIX.md`).
+  3. P08 admin hardening, shared Redis rate limiting before enabling an HTTP admin surface, PostgreSQL backup/restore and `DELIVERY_ENCRYPTION_KEY` recovery drills, observability and branch protection across all four CI jobs.
+  4. P09 owner legal review of Terms and explicit launch authorization. No live checkout or fulfillment is authorized in staging.
 - **Rollback Policy:** If any Gate B defect or unexpected update occurs, run `node --env-file=... scripts/p07-test-bot.mjs remove` to delete the test bot webhook immediately, remove the public domain / stop staging services while retaining staging DB/logs without secrets for investigation, revert strictly on `production/07-telegram-device-testing`, and never deploy pre-P07 code to public staging.
