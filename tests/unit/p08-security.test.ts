@@ -1,7 +1,8 @@
 import {describe,expect,it} from "vitest";
 import {createPrismaClient,hashAdminPassword,seedDatabase,startEmbeddedPostgres} from "@tindiovault/db";
-import {classifyP08Heartbeat,consumeP08Redis,parseEnv,hashP08Session,p08RateKey,verifyP08Password,publishTerms} from "@tindiovault/core";
+import {classifyP08Heartbeat,closeP08RateRedis,consumeP08Redis,parseEnv,hashP08Session,p08RateKey,verifyP08Password,publishTerms,resetEnvCache} from "@tindiovault/core";
 import {validP08AdminOrigin} from "@/lib/p08-admin-origin";
+import {enforceRateLimit} from "@/lib/server-auth";
 
 describe("P08 security primitives",()=>{
   it("requires exact configured origin for mutations and ignores sibling origins",()=>{
@@ -37,6 +38,22 @@ describe("P08 security primitives",()=>{
     await expect(consumeP08Redis(redis,key,0,60_000)).rejects.toThrow();
     const outage={eval:async()=>{throw Error("offline")}} as unknown as Parameters<typeof consumeP08Redis>[0];
     await expect(consumeP08Redis(outage,key,1,60_000)).rejects.toThrow();
+  });
+  it("returns HTTP 503 when the required shared Redis limiter is unreachable",async()=>{
+    const oldQueue=process.env.QUEUE_MODE,oldRedis=process.env.REDIS_URL;
+    try{
+      process.env.QUEUE_MODE="bullmq";
+      process.env.REDIS_URL="redis://127.0.0.1:1";
+      resetEnvCache();
+      const response=await enforceRateLimit("p08:disposable:outage",1,60_000);
+      expect(response?.status).toBe(503);
+      expect(response?.headers.get("Retry-After")).toBe("5");
+    }finally{
+      closeP08RateRedis();
+      if(oldQueue===undefined)delete process.env.QUEUE_MODE;else process.env.QUEUE_MODE=oldQueue;
+      if(oldRedis===undefined)delete process.env.REDIS_URL;else process.env.REDIS_URL=oldRedis;
+      resetEnvCache();
+    }
   });
   it("detects missing, stale, skewed and healthy heartbeats",()=>{
     const now=200_000;

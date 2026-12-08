@@ -110,8 +110,12 @@ jobs:
       - name: Install disposable PostgreSQL backup tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y age postgresql-client
+          sudo apt-get install -y age postgresql-client-16
+          echo '/usr/lib/postgresql/16/bin' >> "$GITHUB_PATH"
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
           pg_dump --version
+          pg_restore --version
+          test "$(pg_restore --version | awk '{print $3}' | cut -d. -f1)" = 16
           age --version
       - name: Required encrypted recovery drill
         env:

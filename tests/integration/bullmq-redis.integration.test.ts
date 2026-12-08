@@ -10,6 +10,7 @@ import {
   resolveP08Session,
   revokeP08Session,
   p08RateKey,
+  readP08OperationalHealth,
   StockLaraAdapter,
   abandonUnapprovedCheckout,
   acceptCurrentTerms,
@@ -184,6 +185,13 @@ describe.skipIf(!(pgReady && redisReady))(
       const client=getRedisConnection().duplicate({lazyConnect:true,enableOfflineQueue:false,maxRetriesPerRequest:0,retryStrategy:()=>null});
       await client.connect();client.disconnect();
       await expect(consumeP08Redis(client,p08RateKey(randomUUID(),"p08-fixture"),5,60_000)).rejects.toThrow();
+    });
+
+    it("P08 private health detects stale and recovered worker heartbeat", async () => {
+      await prisma.workerHeartbeat.update({ where: { id: "worker-primary" }, data: { lastSeenAt: new Date(Date.now() - 180_000) } });
+      expect((await readP08OperationalHealth(prisma)).worker).toBe("stale");
+      await prisma.workerHeartbeat.update({ where: { id: "worker-primary" }, data: { lastSeenAt: new Date() } });
+      expect((await readP08OperationalHealth(prisma)).worker).toBe("healthy");
     });
 
     it("enqueues fulfillment in BullMQ/Redis and processes it asynchronously into Postgres", async () => {
