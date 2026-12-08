@@ -1,6 +1,6 @@
 # P08 — Reliability, security and disaster recovery runbook
 
-**Design baseline:** `fdf54c7fcd2bb8cdbd7489351b4152e9a18f8d64` (P07 report-only closure, deployed application `d4895954a86461de19558658867241e5e2ff6398`). P08 is a proposed code package until the actual GitHub checks and owner-operated recovery gates pass. This runbook authorizes no live payments, supplier actions, public admin access, billing upgrades, or Railway deployments. The Railway environment label `production` is not commercial production: the project is isolated mock staging.
+**Design baseline:** `fdf54c7fcd2bb8cdbd7489351b4152e9a18f8d64` (P07 report-only closure, deployed application `d4895954a86461de19558658867241e5e2ff6398`). P08 engineering passed all four CI jobs at `fde2468c06c4c22ea01367146909834553704a75`; see [verification evidence](P08_RELIABILITY_VERIFICATION.md). Hosted migration, rollout, and owner-operated recovery gates remain pending. This runbook authorizes no live payments, supplier actions, public admin access, billing upgrades, or Railway deployments. The Railway environment label `production` is not commercial production: the project is isolated mock staging.
 
 ## 1. Non-negotiable invariants
 
