@@ -17,7 +17,7 @@ try{
   const target=path.join(b,archiveName),targetManifest=path.join(b,name);
   // Idempotent copy only if both already match. Never overwrite a different backup.
   const existing=await stat(target).catch(()=>null);const existingManifest=await stat(targetManifest).catch(()=>null);
-  if(existing||existingManifest){if(!existing||!existingManifest||(await readManifest(targetManifest)).sha256!==m.sha256||existing.size!==m.bytes||await sha256(target)!==m.sha256)throw Error('Conflicting mirror files');}
+  if(existing||existingManifest){if(!existing||!existingManifest||await sha256(targetManifest)!==await sha256(manifestPath)||existing.size!==m.bytes||await sha256(target)!==m.sha256)throw Error('Conflicting mirror files');}
   else{
     partialArchive=target+'.'+randomUUID()+'.partial';partialManifest=targetManifest+'.'+randomUUID()+'.partial';
     await copyFile(archivePath,partialArchive,constants.COPYFILE_EXCL);await copyFile(manifestPath,partialManifest,constants.COPYFILE_EXCL);

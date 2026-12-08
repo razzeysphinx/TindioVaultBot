@@ -1,7 +1,7 @@
 // Owner-operated, isolated mock staging backup/restore utilities. Never use a public DB proxy.
-import {spawn} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import {URL} from 'node:url';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {readFile,stat} from 'node:fs/promises';
 import {pipeline} from 'node:stream/promises';
@@ -10,7 +10,8 @@ export function requireApproval(mode){
   for(const k of ['ENABLE_LIVE_PAYMENTS','ENABLE_LIVE_SUPPLIER_PURCHASES','ENABLE_TELEGRAM_LEDGER_READS'])if(process.env[k]!=='false')throw Error('All live gates must explicitly be false');
 }
 export function pgEnv(raw,kind){
-  if(!raw)throw Error('Missing dedicated database URL');const u=new URL(raw);
+  if(!raw||!['backup','restore'].includes(kind))throw Error('Missing/invalid dedicated database URL');const u=new URL(raw);
+  if((u.search&&u.search!=='?schema=public')||u.href.endsWith('?'))throw Error('Unexpected database URL options');
   if(!['postgres:','postgresql:'].includes(u.protocol)||!u.hostname||!u.username||!u.password||u.hash)throw Error('Invalid dedicated database URL');
   const host=u.hostname.replace(/^\[|\]$/g,'');const db=decodeURIComponent(u.pathname.slice(1));
   const local=['127.0.0.1','::1','localhost','postgres','postgres-restore'].includes(host);
@@ -20,13 +21,39 @@ export function pgEnv(raw,kind){
   }else if(!local||!/^tindiovault_p08_restore_[a-z0-9_]{1,32}$/.test(db))throw Error('Restore only to isolated disposable local DB');
   const port=u.port||'5432';if(!/^\d+$/.test(port)||Number(port)>65535||Number(port)<1)throw Error('Invalid database port');
   // Never pass URL/password as command arguments. Remove inherited PG settings.
-  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('PG')&&!/^(DATABASE_URL|DIRECT_URL|P08_(?:BACKUP|RESTORE)_DATABASE_URL|BOT_TOKEN|DELIVERY_ENCRYPTION_KEY|ADMIN_SESSION_SECRET|SUPPLIER_API_KEY|SUPPLIER_CONNECTION_CODE|SUPPLIER_API_SECRET|TELEGRAM_WEBHOOK_SECRET|SUPPLIER_WEBHOOK_SECRET|ADMIN_SEED_PASSWORD)$/.test(k)));
+  const env=baseToolEnv();
   // Isolated Docker/Railway private networks only. Local trusted host owner only.
   Object.assign(env,{PGHOST:host,PGPORT:port,PGDATABASE:db,PGUSER:decodeURIComponent(u.username),PGPASSWORD:decodeURIComponent(u.password),PGSSLMODE:'prefer',PGCONNECT_TIMEOUT:'5',PGAPPNAME:'tindiovault-p08-operator'});
-  return {env,db,host,port};
+  return {env,db,host,port,canonicalUrl:u.toString()};
 }
 export function wait(child,label){return new Promise((resolve,reject)=>{child.once('error',()=>reject(Error(label+' launch failed')));child.once('exit',(code,signal)=>code===0&&!signal?resolve():reject(Error(label+' failed')));});}
-export function child(command,args,env,stdio=['ignore','pipe','ignore']){return spawn(command,args,{env,stdio,windowsHide:true,shell:false});}
+export function baseToolEnv(){
+  const names=new Set(['PATH','PATHEXT','SYSTEMROOT','WINDIR','COMSPEC','HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','LANG','LC_ALL','DOCKER_CONFIG']);
+  return Object.fromEntries(Object.entries(process.env).filter(([k])=>names.has(k.toUpperCase())));
+}
+export function child(command,args,env,stdio=['ignore','pipe','ignore']){
+  if(process.env.P08_PG_CLIENT_MODE==='docker-windows'&&['psql','pg_dump','pg_restore'].includes(command)){
+    if(process.platform!=='win32'||env.PGHOST!=='127.0.0.1'||!['15432','15433'].includes(env.PGPORT))throw Error('Windows Docker requires approved loopback ports');
+    if(env.PGPORT==='15432'&&env.PGDATABASE!=='tindiovault_staging'||env.PGPORT==='15433'&&!/^tindiovault_p08_restore_/.test(env.PGDATABASE))throw Error('Windows Docker target mismatch');
+    const image=process.env.P08_PG_DOCKER_IMAGE??'';
+    if(!/^postgres@sha256:[a-f0-9]{64}$/.test(image))throw Error('Pinned local official PostgreSQL image required');
+    const forwarded=['PGHOST','PGPORT','PGDATABASE','PGUSER','PGPASSWORD','PGSSLMODE','PGCONNECT_TIMEOUT','PGAPPNAME','PGOPTIONS'].filter(k=>env[k]!==undefined);
+    const containerName='tindiovault-p08-cli-'+randomUUID();
+    const proc=spawn('docker',['run','--rm','--init','-i','--pull','never','--network','bridge','--name',containerName,'--entrypoint',command,...forwarded.flatMap(k=>['-e',k]),image,...args],{env:{...env,PGHOST:'host.docker.internal'},stdio,windowsHide:true,shell:false});
+    let exited=false;
+    proc.once('exit',()=>{exited=true;});
+    const origKill=proc.kill.bind(proc);
+    proc.kill=(signal)=>{
+      if(!exited){
+        try{execFileSync('docker',['rm','-f',containerName],{env:baseToolEnv(),stdio:'ignore',windowsHide:true,timeout:5000});}catch{}
+      }
+      return origKill(signal);
+    };
+    return proc;
+  }
+  if(process.env.P08_PG_CLIENT_MODE&&!['native','docker-windows'].includes(process.env.P08_PG_CLIENT_MODE))throw Error('Unknown PG client mode');
+  return spawn(command,args,{env,stdio,windowsHide:true,shell:false});
+}
 export async function query(pg,sql){
   const proc=child('psql',['-X','-w','-A','-t','-v','ON_ERROR_STOP=1','-c',sql],{...pg.env,PGOPTIONS:'-c statement_timeout=10000 -c lock_timeout=3000 -c default_transaction_read_only=on'});
   const done=wait(proc,'psql');done.catch(()=>{});const chunks=[];let n=0;

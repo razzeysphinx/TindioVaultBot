@@ -35,3 +35,5 @@ test('mirror verifies integrity, is idempotent, rejects conflicting target',asyn
     assert.notEqual(run('p08-mirror-backup.mjs',{...env,P08_BACKUP_MIRROR_DIR:src}).status,0);
   }finally{await rm(root,{recursive:true,force:true});}
 });
+
+import './p08-snapshot-guards.test.mjs';

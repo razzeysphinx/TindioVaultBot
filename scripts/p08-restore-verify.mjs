@@ -5,7 +5,7 @@ let prisma;
 try{
   requireApproval('RESTORE_DISPOSABLE');const pg=pgEnv(process.env.P08_RESTORE_DATABASE_URL,'restore');await validateMockDatabase(pg);
   const key=process.env.DELIVERY_ENCRYPTION_KEY;if(!/^[a-f0-9]{64}$/i.test(key??''))throw Error('Original recovery key required');
-  prisma=createPrismaClient(process.env.P08_RESTORE_DATABASE_URL);
+  prisma=createPrismaClient(pg.canonicalUrl);
   const db=await prisma.$queryRaw`SELECT current_database() AS db`;if(db[0]?.db!==pg.db)throw Error('Database mismatch');
   let verified=0,lastId;
   for(;;){const rows=await prisma.orderDelivery.findMany({take:100,orderBy:{id:'asc'},...(lastId?{cursor:{id:lastId},skip:1}:{}),select:{id:true,encryptedPayload:true,encryptionIv:true,encryptionAuthTag:true,keyVersion:true}});if(!rows.length)break;

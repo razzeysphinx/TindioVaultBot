@@ -100,9 +100,18 @@ jobs:
         run: pnpm --filter @tindiovault/db db:deploy
       - name: P08 operational script syntax
         run: |
+          node --check scripts/p08-audit.mjs
+          node --check scripts/p08-backup-common.mjs
+          node --check scripts/p08-backup-freshness.mjs
           node --check scripts/p08-backup.mjs
-          node --check scripts/p08-restore.mjs
+          node --check scripts/p08-mirror-backup.mjs
           node --check scripts/p08-monitor.mjs
+          node --check scripts/p08-restore-verify.mjs
+          node --check scripts/p08-restore.mjs
+          node --check scripts/p08-seed-recovery-fixture.mjs
+          node --check scripts/p08-snapshot-evidence.mjs
+          bash -n scripts/p08-recovery-drill.sh
+          bash -n scripts/p08-p07-snapshot-drill.sh
       - name: Required real PostgreSQL and Redis worker tests
         run: pnpm exec vitest run tests/integration/bullmq-redis.integration.test.ts
       - name: P08 backup guard unit tests
