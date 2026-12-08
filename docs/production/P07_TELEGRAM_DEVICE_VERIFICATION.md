@@ -1,5 +1,9 @@
 # Production P07 Private Telegram Beta Controls & Device Verification — TindioVault
 
+## Railway Worker Dockerfile hotfix evidence — 2026-12-08
+
+The owner reported a Railway staging deployment attempt after the engineering verification below. Railway's Worker service was configured for `Dockerfile.worker`, but the build log showed `Dockerfile.bot` and runtime preflight failed at `P07_PREFLIGHT_FAILED stage=FILES`. Root `railway.json` selected the Bot Dockerfile and overrode the service setting. The root file is renamed to `railway.bot.json`; Railway services must explicitly select their own Dockerfile paths. CI now rejects root `railway.json`/`railway.toml`, checks Bot/Worker mappings and checks `/app/scripts/p06-staging-init.mjs` inside the built Worker image. This owner-reported attempt supersedes the earlier claim below that no Railway deployment was attempted; it does not establish a successful hosted rollout or physical-device verification. No Railway deployment, credential change, purchase or Telegram ledger access was performed by this hotfix.
+
 - **Branch:** `production/07-telegram-device-testing`
 - **Baseline:** `891adcb83689a144974db038d867caed55d521e5` (`891adcb`, `production/06-staging-infrastructure`)
 - **Code & Test Commits:** `f56d6e7` (hosted-test env guards, Mini App & admin lockout, Next middleware, bot allowlist & webhook init recovery), `56117a2` (owner test-bot setup CLI, hosted smoke overlay/script, CI step), `bef7706` (unit, middleware, webhook retry & bot allowlist integration tests)

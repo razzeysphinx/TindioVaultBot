@@ -23,6 +23,8 @@ jobs:
       SUPPLIER_CATALOG_COMPLETE_CONFIRMED: "false"
     steps:
       - uses: actions/checkout@v4
+      - name: Guard Railway service Dockerfile selection
+        run: node scripts/check-railway-config.mjs
       - uses: pnpm/action-setup@v4
         with:
           version: 10.34.5
@@ -138,6 +140,7 @@ jobs:
       - name: Record image metadata and verify static build safety
         run: |
           docker images --digests --format "{{.Repository}}:{{.Tag}} {{.ID}} {{.Digest}}" | grep -E 'tindiovault-p06-|postgres|redis' || true
+          docker run --rm --entrypoint node tindiovault-p06-worker:local -e "require('node:fs').accessSync('/app/scripts/p06-staging-init.mjs'); console.log('WORKER_INIT_FILE_OK')"
           docker run --rm --entrypoint node tindiovault-p06-staging-web -e "
             const fs = require('node:fs'), path = require('node:path');
             function walk(d){ return fs.readdirSync(d).flatMap(f => { const p = path.join(d,f); return fs.statSync(p).isDirectory() ? walk(p) : [p]; }); }
