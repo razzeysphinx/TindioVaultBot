@@ -3,6 +3,8 @@ import {
   createSupplierAdapter,
   generateBusinessReport,
   getEnv,
+  pingSharedQuotaRedis,
+  readP08OperationalHealth,
   processOrderFulfillment,
   reconcileOrderWithSupplier,
   redactString,
@@ -147,10 +149,7 @@ export async function startWorkerProcess(): Promise<{ stop: () => Promise<void> 
   const adapter = createSupplierAdapter();
   const connection = getRedisConnection();
 
-  await touchWorkerHeartbeat().catch(() => undefined);
-  const heartbeatInterval = setInterval(() => {
-    touchWorkerHeartbeat().catch(() => undefined);
-  }, 20_000);
+
 
   const fulfillmentWorker = new Worker<FulfillmentJobData>(
     FULFILLMENT_QUEUE_NAME,
@@ -198,6 +197,10 @@ export async function startWorkerProcess(): Promise<{ stop: () => Promise<void> 
     { connection, concurrency: 1 }
   );
 
+  for(const [name,instance] of [["fulfillment",fulfillmentWorker],["automation",automationWorker],["supplier-sync",supplierSyncWorker]] as const){
+    instance.on("error",()=>console.error(`P08_QUEUE_ERROR queue=${name}`));
+    instance.on("failed",()=>console.error(`P08_JOB_FAILED queue=${name}`));
+  }
   const automationQueue = getAutomationQueue();
   const supplierSyncQueue = getSupplierSyncQueue();
 
@@ -239,6 +242,27 @@ export async function startWorkerProcess(): Promise<{ stop: () => Promise<void> 
     )
   ]);
 
+  await Promise.all([fulfillmentWorker.waitUntilReady(),automationWorker.waitUntilReady(),supplierSyncWorker.waitUntilReady()]);
+  let heartbeatBusy=false, monitorBusy=false;
+  async function heartbeat(){
+    if(heartbeatBusy)return;heartbeatBusy=true;
+    try{if(![fulfillmentWorker,automationWorker,supplierSyncWorker].every(w=>w.isRunning()))throw Error("Worker inactive");await pingSharedQuotaRedis(env.REDIS_URL);await touchWorkerHeartbeat();}
+    catch{console.error("P08_HEARTBEAT_FAILED");}finally{heartbeatBusy=false;}
+  }
+  await heartbeat();
+  const heartbeatInterval=setInterval(()=>void heartbeat(),20_000);
+  let lastAlert=0,wasUnhealthy=false;
+  const monitorInterval=setInterval(()=>{
+    if(monitorBusy)return;monitorBusy=true;
+    void (async()=>{
+      try{const health=await readP08OperationalHealth(prisma);
+        if(!health.ok && Date.now()-lastAlert>=300_000){console.warn("P08_OPERATIONAL_ATTENTION",JSON.stringify(health));lastAlert=Date.now();}
+        if(health.ok&&wasUnhealthy)console.log("P08_OPERATIONAL_RECOVERED");
+        wasUnhealthy=!health.ok;
+      }catch{if(Date.now()-lastAlert>=300_000){console.error("P08_OPERATIONAL_CHECK_FAILED");lastAlert=Date.now();}wasUnhealthy=true;}
+      finally{monitorBusy=false;}
+    })();
+  },60_000);
   console.log(
     `TindioVault worker started (adapter=${env.SUPPLIER_ADAPTER_MODE}, livePurchases=${env.ENABLE_LIVE_SUPPLIER_PURCHASES})`
   );
@@ -246,6 +270,7 @@ export async function startWorkerProcess(): Promise<{ stop: () => Promise<void> 
   return {
     async stop() {
       clearInterval(heartbeatInterval);
+      clearInterval(monitorInterval);
       await fulfillmentWorker.close();
       await automationWorker.close();
       await supplierSyncWorker.close();

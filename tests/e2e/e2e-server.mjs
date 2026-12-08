@@ -17,6 +17,8 @@ async function main() {
   process.env.SUPPLIER_ADAPTER_MODE = "mock";
   process.env.TINDIOVAULT_PUBLIC_BOT_USERNAME = "tindiovault_test_bot";
   process.env.QUEUE_MODE = "inline";
+  process.env.NEXT_PUBLIC_APP_URL = "http://127.0.0.1:3100";
+  process.env.P08_TEST_ALLOW_MISSING_ORIGIN = "true";
   process.env.ADMIN_SEED_EMAIL = "admin@tindiovault.local";
   process.env.ADMIN_SEED_PASSWORD = "ChangeMe!DevOnly123";
 

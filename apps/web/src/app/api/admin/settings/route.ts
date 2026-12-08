@@ -28,6 +28,7 @@ export async function GET(req: NextRequest) {
 }
 
 const updateSettingsSchema = z.object({
+  expectedRevision: z.number().int().nonnegative().optional(),
   brandName: z.string().min(2).max(60).optional(),
   supportHandle: z.string().min(2).max(60).optional(),
   termsText: z.string().min(10).max(5000).optional(),
@@ -60,13 +61,19 @@ export async function PATCH(req: NextRequest) {
       return jsonError(409, "TERMS_VERSION_REQUIRED", "Terms changes require a versioned publication and acceptance workflow.");
     }
     // Even an unchanged value should not be written back from a stale form.
-    const { termsText: _unchangedTermsText, ...settingsPatch } = body;
+    const { termsText: _unchangedTermsText, expectedRevision, ...settingsPatch } = body;
     void _unchangedTermsText;
+    if(!current || expectedRevision === undefined) return jsonError(428,"SETTINGS_REVISION_REQUIRED","Refresh settings before saving");
+    if(expectedRevision !== current.revision) return jsonError(409,"SETTINGS_CONFLICT","Settings changed; refresh and review before saving");
+    if(!Object.keys(settingsPatch).length) return jsonError(400,"EMPTY_SETTINGS_PATCH","No settings changes supplied");
 
     const nextLiveSupplier =
       body.liveSupplierPurchasesEnabled ?? current?.liveSupplierPurchasesEnabled ?? false;
     const nextFx = body.supplierFxToUsd ?? Number(current?.supplierFxToUsd ?? 1);
 
+    const nextLivePayments=body.livePaymentsEnabled??current.livePaymentsEnabled;
+    if(nextLivePayments && !nextLiveSupplier) return jsonError(400,"LIVE_GATE_INCONSISTENT","Disable payments before disabling the live supplier");
+    if(nextLiveSupplier && nextFx!==1) return jsonError(400,"LIVE_GATE_INCONSISTENT","Live supplier requires FX=1");
     if (body.liveSupplierPurchasesEnabled) {
       if (
         !env.ENABLE_LIVE_SUPPLIER_PURCHASES ||
@@ -121,24 +128,14 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    const updated = await prisma.businessSetting.update({
-      where: { id: "default" },
-      data: {
-        ...settingsPatch,
-        updatedByAdminId: auth.session.sub
-      }
+    const updated = await prisma.$transaction(async tx => {
+      const result=await tx.businessSetting.updateMany({where:{id:"default",revision:expectedRevision},data:{...settingsPatch,updatedByAdminId:auth.session.sub}});
+      if(result.count!==1)return null;
+      const row=await tx.businessSetting.findUniqueOrThrow({where:{id:"default"}});
+      await recordAuditLog(tx,{actorType:"ADMIN",actorId:auth.session.sub,actorRole:auth.session.role,action:"BUSINESS_SETTINGS_UPDATED",targetType:"BusinessSetting",targetId:"default",details:{...settingsPatch,previousRevision:expectedRevision,newRevision:row.revision}});
+      return row;
     });
-
-    await recordAuditLog(prisma, {
-      actorType: "ADMIN",
-      actorId: auth.session.sub,
-      actorRole: auth.session.role,
-      action: "BUSINESS_SETTINGS_UPDATED",
-      targetType: "BusinessSetting",
-      targetId: "default",
-      details: settingsPatch
-    });
-
+    if(!updated)return jsonError(409,"SETTINGS_CONFLICT","Settings changed; refresh and review before saving");
     return NextResponse.json({ ok: true, settings: updated }, { headers: NO_STORE_HEADERS });
   } catch (err) {
     return jsonError(400, "SETTINGS_ERROR", err instanceof Error ? err.message : "Invalid settings");

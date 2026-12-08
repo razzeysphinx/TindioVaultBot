@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import {
   ADMIN_SESSION_COOKIE_NAME,
-  defaultRateLimiter,
+  consumeP08Rate,
+  issueP08Session,
   resetEnvCache,
-  signAdminSessionToken
 } from "@tindiovault/core";
 import { disconnectPrisma, getPrisma, seedDatabase, startEmbeddedPostgres } from "@tindiovault/db";
 import { runStockLaraProbe } from "../../scripts/stock-lara-probe.mjs";
@@ -255,10 +255,7 @@ describe("P05 read-only probe, live webhook disablement, and supplier admin rout
       process.env.SUPPLIER_CONNECTION_CODE = TEST_CONN;
       resetEnvCache();
 
-      const token = signAdminSessionToken(
-        { id: admin.id, email: admin.email, name: admin.name, role: "SUPER_ADMIN" },
-        process.env.ADMIN_SESSION_SECRET ?? "dev-only-admin-session-secret-replace-before-production-0001"
-      );
+      const token = await prisma.$transaction(tx => issueP08Session(tx, admin.id, admin.sessionEpoch));
       const cookie = `${ADMIN_SESSION_COOKIE_NAME}=${token}`;
 
       const { GET, POST } = await import("../../apps/web/src/app/api/admin/supplier/route.js");
@@ -278,14 +275,14 @@ describe("P05 read-only probe, live webhook disablement, and supplier admin rout
       expect(fetchSpy).not.toHaveBeenCalled();
 
       // Verify POST /api/admin/supplier enforces per-admin rate limit (20/min)
-      await defaultRateLimiter.consume(`admin_supplier:${admin.id}`, 20, 60_000);
+      await consumeP08Rate(`admin_supplier:${admin.id}`, 20, 60_000);
       for (let i = 0; i < 19; i++) {
-        await defaultRateLimiter.consume(`admin_supplier:${admin.id}`, 20, 60_000);
+        await consumeP08Rate(`admin_supplier:${admin.id}`, 20, 60_000);
       }
       const postRes = await POST(
         new NextRequest("http://localhost:3000/api/admin/supplier", {
           method: "POST",
-          headers: { cookie, "Content-Type": "application/json" },
+          headers: { cookie, Origin: "http://localhost:3000", "Content-Type": "application/json" },
           body: JSON.stringify({ action: "pause_sales" })
         })
       );

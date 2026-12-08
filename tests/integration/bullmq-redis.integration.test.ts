@@ -1,8 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Socket } from "node:net";
+import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  ADMIN_SESSION_COOKIE_NAME,
   MockStockLaraAdapter,
+  consumeP08Redis,
+  issueP08Session,
+  resolveP08Session,
+  revokeP08Session,
+  p08RateKey,
   StockLaraAdapter,
   abandonUnapprovedCheckout,
   acceptCurrentTerms,
@@ -36,7 +43,7 @@ import {
   type LedgerTransaction,
   type SupplierAdapter
 } from "@tindiovault/core";
-import { createPrismaClient, disconnectPrisma, seedDatabase, seedProductionBaseline } from "@tindiovault/db";
+import { createPrismaClient, disconnectPrisma, seedDatabase, seedProductionBaseline, hashAdminPassword } from "@tindiovault/db";
 import { acceptFixtureTerms } from "../helpers/accept-terms-db.js";
 import {
   closeQueueClients,
@@ -117,6 +124,66 @@ describe.skipIf(!(pgReady && redisReady))(
       } finally {
         globalThis.fetch = originalFetch;
       }
+    });
+
+    it("P08 rolling limit is atomic across two independent Redis connections", async () => {
+      const first=getRedisConnection().duplicate();const second=getRedisConnection().duplicate();
+      const key=p08RateKey(randomUUID(),"p08-disposable-fixture");
+      try{const result=await Promise.all(Array.from({length:24},(_,i)=>consumeP08Redis(i%2?first:second,key,5,60_000)));expect(result.filter(x=>x===0)).toHaveLength(5);expect(result.filter(x=>x>0)).toHaveLength(19);}
+      finally{await first.del(key);first.disconnect();second.disconnect();}
+    });
+
+    it("P08 PostgreSQL session epoch prevents replay after password/role/activation changes",async()=>{
+      const admin=await prisma.adminUser.create({data:{email:`p08-${randomUUID()}@example.test`,name:"Disposable P08 fixture",role:"ANALYST",passwordHash:hashAdminPassword("fixture-only-password")}});
+      try{
+        const token=await prisma.$transaction(tx=>issueP08Session(tx,admin.id,admin.sessionEpoch));
+        expect((await resolveP08Session(prisma,token))?.role).toBe("ANALYST");
+        await prisma.adminUser.update({where:{id:admin.id},data:{isActive:false}});
+        await prisma.adminUser.update({where:{id:admin.id},data:{isActive:true}});
+        expect(await resolveP08Session(prisma,token)).toBeNull();
+        const active=await prisma.adminUser.findUniqueOrThrow({where:{id:admin.id}});
+        const token2=await prisma.$transaction(tx=>issueP08Session(tx,admin.id,active.sessionEpoch));
+        await prisma.adminUser.update({where:{id:admin.id},data:{passwordHash:hashAdminPassword("new-fixture-only-password")}});
+        expect(await resolveP08Session(prisma,token2)).toBeNull();
+        const changed=await prisma.adminUser.findUniqueOrThrow({where:{id:admin.id}});
+        const token3=await prisma.$transaction(tx=>issueP08Session(tx,admin.id,changed.sessionEpoch));
+        await revokeP08Session(prisma,token3);expect(await resolveP08Session(prisma,token3)).toBeNull();
+      }finally{await prisma.adminUser.delete({where:{id:admin.id}});}
+    });
+    it("P08 serializes concurrent SUPER_ADMIN demotions in PostgreSQL", async () => {
+      const owner = await prisma.adminUser.findFirstOrThrow({ where: { role: "SUPER_ADMIN", isActive: true } });
+      const second = await prisma.adminUser.create({ data: {
+        email: `p08-second-owner-${randomUUID()}@example.test`, name: "Disposable second owner",
+        role: "SUPER_ADMIN", passwordHash: hashAdminPassword("fixture-only-password")
+      } });
+      try {
+        const [ownerToken, secondToken] = await Promise.all([
+          prisma.$transaction(tx => issueP08Session(tx, owner.id, owner.sessionEpoch)),
+          prisma.$transaction(tx => issueP08Session(tx, second.id, second.sessionEpoch))
+        ]);
+        const { PATCH } = await import("../../apps/web/src/app/api/admin/users/route.js");
+        const request = (token: string, userId: string) => new NextRequest("http://localhost:3000/api/admin/users", {
+          method: "PATCH",
+          headers: { cookie: `${ADMIN_SESSION_COOKIE_NAME}=${token}`, Origin: "http://localhost:3000", "Content-Type": "application/json" },
+          body: JSON.stringify({ userId, role: "ANALYST" })
+        });
+        const results = await Promise.all([
+          PATCH(request(ownerToken, second.id)), PATCH(request(secondToken, owner.id))
+        ]);
+        expect(results.filter(result => result.status === 200)).toHaveLength(1);
+        expect(await prisma.adminUser.count({ where: { role: "SUPER_ADMIN", isActive: true } })).toBe(1);
+        const loser = results.find(result => result.status !== 200);
+        expect([403, 409]).toContain(loser?.status);
+      } finally {
+        await prisma.adminUser.update({ where: { id: owner.id }, data: { role: "SUPER_ADMIN", isActive: true } });
+        await prisma.adminUser.delete({ where: { id: second.id } });
+      }
+    });
+
+    it("P08 disconnected Redis fails closed",async()=>{
+      const client=getRedisConnection().duplicate({lazyConnect:true,enableOfflineQueue:false,maxRetriesPerRequest:0,retryStrategy:()=>null});
+      await client.connect();client.disconnect();
+      await expect(consumeP08Redis(client,p08RateKey(randomUUID(),"p08-fixture"),5,60_000)).rejects.toThrow();
     });
 
     it("enqueues fulfillment in BullMQ/Redis and processes it asynchronously into Postgres", async () => {

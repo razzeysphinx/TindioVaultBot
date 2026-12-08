@@ -89,6 +89,7 @@ export function GovernancePanel({
   const [newRole, setNewRole] = React.useState("ANALYST");
 
   const [settingsForm, setSettingsForm] = React.useState<{
+    revision: number;
     brandName: string;
     supportHandle: string;
     xtrUsdPayoutRate: string;
@@ -131,7 +132,7 @@ export function GovernancePanel({
       if (!json.settings || !json.envGates) throw new Error("Business settings unavailable.");
       if (signal.aborted) return;
       const s = json.settings;
-      setSettingsForm({brandName: s.brandName, supportHandle: s.supportHandle, xtrUsdPayoutRate: String(s.xtrUsdPayoutRate), supplierFxToUsd: String(s.supplierFxToUsd), defaultMarkupPercentage: String(s.defaultMarkupPercentage), minProfitMarginPct: String(s.minProfitMarginPct), monthlyHostingCostUsd: String(s.monthlyHostingCostUsd), lowSupplierBalanceUsd: String(s.lowSupplierBalanceUsd), termsText: s.termsText});
+      setSettingsForm({revision: s.revision, brandName: s.brandName, supportHandle: s.supportHandle, xtrUsdPayoutRate: String(s.xtrUsdPayoutRate), supplierFxToUsd: String(s.supplierFxToUsd), defaultMarkupPercentage: String(s.defaultMarkupPercentage), minProfitMarginPct: String(s.minProfitMarginPct), monthlyHostingCostUsd: String(s.monthlyHostingCostUsd), lowSupplierBalanceUsd: String(s.lowSupplierBalanceUsd), termsText: s.termsText});
       setEnvGates(json.envGates);
     }
   }, [mode, reportDays]);
@@ -229,6 +230,7 @@ export function GovernancePanel({
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          expectedRevision: settingsForm.revision,
           brandName: settingsForm.brandName,
           supportHandle: settingsForm.supportHandle,
           xtrUsdPayoutRate: Number(settingsForm.xtrUsdPayoutRate),

@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { requestOrderRefund } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { NO_STORE_HEADERS, jsonError, readBoundedJson, requireMiniAppUser } from "@/lib/server-auth";
+import { NO_STORE_HEADERS, enforceRateLimit, jsonError, readBoundedJson, requireMiniAppUser } from "@/lib/server-auth";
 
 const refundSchema = z.object({
   reason: z.string().min(5).max(500)
@@ -14,6 +14,8 @@ export async function POST(
 ) {
   const auth = await requireMiniAppUser(req);
   if (auth.error) return auth.error;
+  const limited=await enforceRateLimit(`refund:${auth.user.id}`,10,60_000);
+  if(limited)return limited;
 
   try {
     const { id } = await context.params;

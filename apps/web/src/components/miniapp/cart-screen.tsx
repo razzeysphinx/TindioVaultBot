@@ -17,12 +17,19 @@ function CartQuantityControl({ item, cap, disabled, onQuantity }: {
   const lock = React.useRef(false);
   const input = React.useRef<HTMLInputElement>(null);
   const editButton = React.useRef<HTMLButtonElement>(null);
+  const restoreFocus = React.useRef(false);
   React.useEffect(() => {
     if (editing) {
       input.current?.focus();
       input.current?.select();
     }
   }, [editing]);
+  React.useEffect(() => {
+    if (restoreFocus.current && !editing && !pending) {
+      restoreFocus.current = false;
+      editButton.current?.focus();
+    }
+  }, [editing, pending]);
 
   function start() {
     if (disabled || !item.available || lock.current) return;
@@ -34,11 +41,11 @@ function CartQuantityControl({ item, cap, disabled, onQuantity }: {
   function cancel() {
     setDraft(String(item.quantity));
     setError(null);
+    restoreFocus.current = true;
     setEditing(false);
-    requestAnimationFrame(() => editButton.current?.focus());
   }
 
-  async function commit(restoreFocus = false, fromBlur = false) {
+  async function commit(focusAfter = false, fromBlur = false) {
     if (lock.current || !editing) return;
     if (!/^[1-9]\d*$/.test(draft) || !Number.isSafeInteger(Number(draft)) || Number(draft) > cap) {
       setError(`Enter a whole quantity from 1 to ${cap}.`);
@@ -48,9 +55,9 @@ function CartQuantityControl({ item, cap, disabled, onQuantity }: {
     }
     const quantity = Number(draft);
     setError(null);
+    restoreFocus.current = focusAfter;
     setEditing(false);
     if (quantity === item.quantity) {
-      if (restoreFocus) requestAnimationFrame(() => editButton.current?.focus());
       return;
     }
     lock.current = true;
@@ -60,7 +67,6 @@ function CartQuantityControl({ item, cap, disabled, onQuantity }: {
     } finally {
       lock.current = false;
       setPending(false);
-      if (restoreFocus) requestAnimationFrame(() => editButton.current?.focus());
     }
   }
 

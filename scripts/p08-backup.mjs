@@ -1,0 +1,26 @@
+import {mkdir,stat,writeFile,rename,rm,realpath} from 'node:fs/promises';
+import {createWriteStream} from 'node:fs';
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {pipeline} from 'node:stream/promises';
+import {requireApproval,pgEnv,validateMockDatabase,child,pipePair,sha256} from './p08-backup-common.mjs';
+async function main(){
+  requireApproval('BACKUP');const pg=pgEnv(process.env.P08_BACKUP_DATABASE_URL,'backup');
+  const recipient=process.env.P08_AGE_RECIPIENT??'';if(!/^age1[0-9a-z]{50,100}$/.test(recipient))throw Error('Valid age X25519 recipient required');
+  const dir=process.env.P08_BACKUP_DIR;if(!dir||!path.isAbsolute(dir))throw Error('Private absolute backup directory required');
+  // Owner must place it outside repository and outside publicly synchronized folders.
+  const relative=path.relative(process.cwd(),dir);if(!relative||(!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative)))throw Error('Backup directory must be outside current repository');
+  await validateMockDatabase(pg);await mkdir(dir,{recursive:true,mode:0o700});
+  const canonical=path.relative(await realpath(process.cwd()),await realpath(dir));if(!canonical||(!canonical.startsWith('..'+path.sep)&&canonical!=='..'&&!path.isAbsolute(canonical)))throw Error('Backup directory resolves inside repository');
+  const name='tindiovault-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+randomUUID();
+  const tmp=path.join(dir,name+'.partial'),dest=path.join(dir,name+'.dump.age'),manifest=dest+'.json';
+  try{
+    const dump=child('pg_dump',['--format=custom','--compress=6','--no-owner','--no-privileges','--no-password','--lock-wait-timeout=5000'],pg.env);
+    const encrypt=child('age',['-r',recipient],Object.fromEntries(Object.entries(pg.env).filter(([k])=>!k.startsWith('PG'))),['pipe','pipe','ignore']);
+    await pipePair(dump,encrypt,'pg_dump','age',stdout=>pipeline(stdout,createWriteStream(tmp,{flags:'wx',mode:0o600})));
+    const bytes=(await stat(tmp)).size;if(bytes<1)throw Error('Empty backup');const hash=await sha256(tmp);
+    await rename(tmp,dest);await writeFile(manifest,JSON.stringify({format:'tindiovault-p08-age-pgdump-v1',sourceDatabase:pg.db,createdAt:new Date().toISOString(),bytes,sha256:hash},null,2)+'\n',{flag:'wx',mode:0o600});
+    console.log('P08_BACKUP_CREATED',JSON.stringify({filename:path.basename(dest),bytes,sha256:hash}));
+  }catch{await rm(tmp,{force:true}).catch(()=>{});throw Error('Encrypted backup failed; do not treat partial output as valid');}
+}
+main().catch(()=>{console.error('P08_BACKUP_FAILED');process.exitCode=1;});

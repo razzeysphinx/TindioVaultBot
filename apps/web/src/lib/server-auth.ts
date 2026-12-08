@@ -5,17 +5,18 @@ import {
   ForbiddenError,
   TelegramAuthError,
   assertPermission,
-  defaultRateLimiter,
+  consumeP08Rate,
   getEnv,
   isHostedTester,
   redactString,
   upsertTelegramUser,
-  verifyAdminSessionToken,
+  resolveP08Session,
   verifyTelegramInitData,
   type AdminPermission,
   type AdminSessionPayload
 } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
+import { checkP08AdminOrigin } from "./p08-admin-origin";
 
 export const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
 
@@ -99,20 +100,24 @@ export async function enforceRateLimit(
   limit = 60,
   windowMs = 60_000
 ): Promise<NextResponse | null> {
-  const res = await defaultRateLimiter.consume(key, limit, windowMs);
-  if (!res.allowed) {
-    return jsonError(429, "RATE_LIMITED", "Too many requests; please wait a moment");
+  try {
+    const wait = await consumeP08Rate(key, limit, windowMs);
+    if (wait > 0) {
+      const res = jsonError(429, "RATE_LIMITED", "Too many requests; please wait a moment");
+      res.headers.set("Retry-After", String(Math.ceil(wait / 1000)));
+      return res;
+    }
+    return null;
+  } catch {
+    const res = jsonError(503, "RATE_LIMIT_UNAVAILABLE", "Request protection temporarily unavailable");
+    res.headers.set("Retry-After", "5");
+    return res;
   }
-  return null;
 }
 
-export function getClientIp(req: NextRequest): string {
-  return (
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    req.headers.get("x-real-ip") ??
-    "127.0.0.1"
-  );
-}
+// No trust in caller-supplied proxy headers. Keep compatibility only if other
+// callers use this export; do not use this value for authentication or quotas.
+export function getClientIp(_req: NextRequest): string { return "unverified"; }
 
 export async function requireMiniAppUser(req: NextRequest) {
   const env = getEnv();
@@ -182,7 +187,7 @@ export async function getAdminSessionFromRequest(
     const store = await cookies();
     token = store.get(ADMIN_SESSION_COOKIE_NAME)?.value;
   }
-  return verifyAdminSessionToken(token, env.ADMIN_SESSION_SECRET);
+  return resolveP08Session(getPrisma(), token);
 }
 
 export async function requireAdminSession(
@@ -192,40 +197,17 @@ export async function requireAdminSession(
   | { error: NextResponse; session: null }
   | { error: null; session: AdminSessionPayload }
 > {
-  const session = await getAdminSessionFromRequest(req);
-  if (!session) {
-    return {
-      error: jsonError(401, "UNAUTHORIZED", "Admin authentication required"),
-      session: null
-    };
-  }
-
-  const prisma = getPrisma();
-  const dbAdmin = await prisma.adminUser.findUnique({
-    where: { id: session.sub },
-    select: { isActive: true, role: true }
-  });
-  if (!dbAdmin || !dbAdmin.isActive) {
-    return {
-      error: jsonError(401, "SESSION_REVOKED", "Admin account is inactive or disabled"),
-      session: null
-    };
-  }
-
-  if (permission) {
-    try {
-      assertPermission(dbAdmin.role, permission);
-    } catch (err) {
-      return {
-        error: jsonError(
-          403,
-          "FORBIDDEN",
-          err instanceof ForbiddenError ? err.message : "Forbidden"
-        ),
-        session: null
-      };
-    }
-  }
-
-  return { error: null, session: { ...session, role: dbAdmin.role } };
+  if (getEnv().TINDIOVAULT_HOSTED_TEST) return {error:jsonError(404,"NOT_FOUND","Not found"),session:null};
+  if (!checkP08AdminOrigin(req)) return {error:jsonError(403,"CSRF_ORIGIN","Request origin not permitted"),session:null};
+  const globalLimit=await enforceRateLimit("admin:api:global",1200,60_000);
+  if(globalLimit)return {error:globalLimit,session:null};
+  let session: AdminSessionPayload | null;
+  try { session=await getAdminSessionFromRequest(req); }
+  catch {return {error:jsonError(503,"SESSION_UNAVAILABLE","Session verification temporarily unavailable"),session:null};}
+  if(!session)return {error:jsonError(401,"UNAUTHORIZED","Admin authentication required"),session:null};
+  const write=!["GET","HEAD","OPTIONS"].includes(req.method);
+  const limited=await enforceRateLimit(`admin:api:${write?"write":"read"}:${session.sub}`,write?90:300,60_000);
+  if(limited)return {error:limited,session:null};
+  if(permission){try{assertPermission(session.role,permission);}catch(err){return {error:jsonError(403,"FORBIDDEN",err instanceof ForbiddenError?err.message:"Forbidden"),session:null};}}
+  return {error:null,session};
 }

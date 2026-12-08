@@ -16,3 +16,9 @@
 **/playwright-report/
 **/test-results/
 *.log
+
+# P08 recovery material must never enter source or image context
+*.dump.age
+*.dump.age.json
+*.partial
+*p08-age-identity*

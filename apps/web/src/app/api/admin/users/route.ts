@@ -82,7 +82,12 @@ export async function PATCH(req: NextRequest) {
     if (!rawBody.ok) return rawBody.error;
     const body = patchAdminSchema.parse(rawBody.data);
     const prisma = getPrisma();
-    const existing = await prisma.adminUser.findUnique({
+    return await prisma.$transaction(async tx => {
+    // Ordered locks serialize demotion/disable operations, including concurrent SUPER_ADMIN requests.
+    await tx.$queryRaw`SELECT "id" FROM "AdminUser" WHERE "role" = 'SUPER_ADMIN' ORDER BY "id" FOR UPDATE`;
+    const operator=await tx.adminUser.findUnique({where:{id:auth.session.sub},select:{role:true,isActive:true}});
+    if(!operator?.isActive||operator.role!=="SUPER_ADMIN")return jsonError(403,"FORBIDDEN","Operator permission changed");
+    const existing = await tx.adminUser.findUnique({
       where: { id: body.userId },
       select: { id: true, role: true, isActive: true }
     });
@@ -100,14 +105,14 @@ export async function PATCH(req: NextRequest) {
       existing.isActive &&
       (body.isActive === false || (body.role !== undefined && body.role !== "SUPER_ADMIN"))
     ) {
-      const remainingSuperAdmins = await prisma.adminUser.count({
+      const remainingSuperAdmins = await tx.adminUser.count({
         where: { role: "SUPER_ADMIN", isActive: true, id: { not: existing.id } }
       });
       if (remainingSuperAdmins === 0) {
         return jsonError(409, "LAST_SUPER_ADMIN_REQUIRED", "At least one active SUPER_ADMIN operator must remain");
       }
     }
-    const updated = await prisma.adminUser.update({
+    const updated = await tx.adminUser.update({
       where: { id: body.userId },
       data: {
         ...(body.role !== undefined ? { role: body.role } : {}),
@@ -116,7 +121,7 @@ export async function PATCH(req: NextRequest) {
       select: { id: true, email: true, name: true, role: true, isActive: true }
     });
 
-    await recordAuditLog(prisma, {
+    await recordAuditLog(tx, {
       actorType: "ADMIN",
       actorId: auth.session.sub,
       actorRole: auth.session.role,
@@ -127,6 +132,7 @@ export async function PATCH(req: NextRequest) {
     });
 
     return NextResponse.json({ ok: true, user: updated }, { headers: NO_STORE_HEADERS });
+    });
   } catch (err) {
     return jsonError(400, "ADMIN_UPDATE_ERROR", err instanceof Error ? err.message : "Failed");
   }

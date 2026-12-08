@@ -19,3 +19,9 @@ packages/db/prisma/*.db
 *dump*.json
 tmp/
 fixtures/local/
+
+# P08 recovery material must never enter source or image context
+*.dump.age
+*.dump.age.json
+*.partial
+*p08-age-identity*

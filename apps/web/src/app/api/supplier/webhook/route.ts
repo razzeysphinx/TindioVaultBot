@@ -18,6 +18,7 @@ const mockWebhookSchema = z.object({
 
 export async function POST(req: NextRequest) {
   const env = getEnv();
+  if (env.TINDIOVAULT_HOSTED_TEST) return NextResponse.json({ok:false,error:"Not found"},{status:404,headers:{"Cache-Control":"private, no-store"}});
   if (env.SUPPLIER_ADAPTER_MODE === "http") {
     return NextResponse.json(
       { ok: false, error: "Live supplier webhook disabled pending contract verification" },

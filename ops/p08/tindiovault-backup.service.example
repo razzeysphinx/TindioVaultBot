@@ -1,0 +1,20 @@
+# Owner-reviewed Linux private maintenance host only. Not installed by AGY/CI.
+[Unit]
+Description=TindioVault encrypted private mock backup
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+User=tindiovault-backup
+Group=tindiovault-backup
+WorkingDirectory=/opt/tindiovault
+EnvironmentFile=/etc/tindiovault/backup.env
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tindiovault-backups /mnt/owner-encrypted-backup-mirror
+TimeoutStartSec=30min
+ExecStart=/usr/bin/node scripts/p08-backup.mjs
+ExecStart=/usr/bin/node scripts/p08-mirror-backup.mjs

@@ -7,7 +7,7 @@ const globalForPrisma = globalThis as unknown as {
 export function createPrismaClient(databaseUrl?: string): PrismaClient {
   return new PrismaClient({
     ...(databaseUrl ? { datasourceUrl: databaseUrl } : {}),
-    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"]
+    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : []
   });
 }
 

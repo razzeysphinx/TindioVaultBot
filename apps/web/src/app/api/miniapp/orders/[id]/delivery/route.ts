@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getDecryptedDeliveryForCustomer } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
-import { jsonError, requireMiniAppUser } from "@/lib/server-auth";
+import { enforceRateLimit, jsonError, requireMiniAppUser } from "@/lib/server-auth";
 
 export async function GET(
   req: NextRequest,
@@ -9,6 +9,8 @@ export async function GET(
 ) {
   const auth = await requireMiniAppUser(req);
   if (auth.error) return auth.error;
+  const limited=await enforceRateLimit(`delivery:${auth.user.id}`,30,60_000);
+  if(limited)return limited;
 
   const { id } = await context.params;
   const delivery = await getDecryptedDeliveryForCustomer(getPrisma(), {

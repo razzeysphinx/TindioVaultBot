@@ -13,7 +13,7 @@ async function login(page: Page, email: string, password: string) {
 const ownerEmail = "admin@tindiovault.local";
 const ownerPassword = "ChangeMe!DevOnly123"; // existing disposable E2E seed only
 
-test("signed session uses current role after reload and rejects revoked admin", async ({ browser, page }) => {
+test("role changes revoke sessions and a disabled admin cannot sign in", async ({ browser, page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await login(page, ownerEmail, ownerPassword);
   const email = `release-${randomUUID()}@example.test`;
@@ -29,8 +29,10 @@ test("signed session uses current role after reload and rejects revoked admin", 
     await expect(nav.getByRole("button", { name: "Supplier Status" })).toBeVisible();
     const downgraded = await page.request.patch("/api/admin/users", { data: { userId: user.id, role: "SUPPORT_AGENT" } });
     expect(downgraded.ok()).toBe(true);
-    expect((await operator.request.get("/api/admin/supplier")).status()).toBe(403);
+    expect((await operator.request.get("/api/admin/supplier")).status()).toBe(401);
     await operator.reload();
+    await expect(operator).toHaveURL(/\/admin\/login/);
+    await login(operator, email, password);
     await expect(nav.getByRole("button", { name: "Supplier Status" })).toHaveCount(0);
     await expect(nav.getByRole("button", { name: "Support", exact: true })).toBeVisible();
     const disabled = await page.request.patch("/api/admin/users", { data: { userId: user.id, isActive: false } });

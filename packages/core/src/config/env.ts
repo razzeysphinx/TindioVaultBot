@@ -27,6 +27,7 @@ const envSchema = z
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     TINDIOVAULT_MOCK_STAGING: booleanString,
     TINDIOVAULT_HOSTED_TEST: booleanString,
+    P08_TEST_ALLOW_MISSING_ORIGIN: booleanString,
     STAGING_TESTER_TELEGRAM_IDS: z.string().max(2048).default(""),
     APP_BRAND_NAME: z.string().min(2).default("TindioVault"),
     APP_SUPPORT_HANDLE: z.string().min(2).default("@TindioVaultSupport"),
@@ -97,6 +98,9 @@ const envSchema = z
     DEFAULT_LOW_SUPPLIER_BALANCE_USD: z.coerce.number().nonnegative().default(50.0)
   })
   .superRefine((env, ctx) => {
+    if (env.NODE_ENV === "production" && env.P08_TEST_ALLOW_MISSING_ORIGIN) {
+      ctx.addIssue({code:"custom",path:["P08_TEST_ALLOW_MISSING_ORIGIN"],message:"Test-only origin bypass forbidden in production"});
+    }
     if (env.TINDIOVAULT_HOSTED_TEST) {
       const ids = env.STAGING_TESTER_TELEGRAM_IDS.split(",").map((v) => v.trim());
       let stagingDatabase = false;

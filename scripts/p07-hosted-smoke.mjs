@@ -61,6 +61,7 @@ async function runHostChecks(base) {
     "/admin/login",
     "/admin/login?_rsc=p07check",
     "/api/admin/overview",
+    "/api/admin/health",
     "/api/admin/auth/me",
     "/api/admin/auth/login"
   ]) {
@@ -92,6 +93,7 @@ async function runHostChecks(base) {
   for (const path of [
     "/api/admin/auth/login",
     "/api/admin/auth/logout",
+    "/api/supplier/webhook",
     "/api/admin/settings",
     "/api/admin/products"
   ]) {
@@ -177,7 +179,7 @@ if (await isHostLoopbackReachable()) {
         await new Promise((r) => setTimeout(r, 1000));
       }
       assert(ready);
-      for (const path of ['/admin', '/admin?_rsc=p07check', '/admin/login', '/admin/login?_rsc=p07check', '/api/admin/overview', '/api/admin/auth/me', '/api/admin/auth/login']) {
+      for (const path of ['/admin', '/admin?_rsc=p07check', '/admin/login', '/admin/login?_rsc=p07check', '/api/admin/overview', '/api/admin/health', '/api/admin/auth/me', '/api/admin/auth/login']) {
         const res = await req(path);
         assert.equal(res.status, 404, 'GET ' + path + ' expected 404 got ' + res.status);
       }
@@ -188,7 +190,7 @@ if (await isHostLoopbackReachable()) {
         const followedRes = await fetch(base + path, { redirect: 'follow', signal: AbortSignal.timeout(5000) });
         assert.equal(followedRes.status, 404, 'Followed GET ' + path + ' expected 404 got ' + followedRes.status);
       }
-      for (const path of ['/api/admin/auth/login', '/api/admin/auth/logout', '/api/admin/settings', '/api/admin/products']) {
+      for (const path of ['/api/admin/auth/login', '/api/admin/auth/logout', '/api/supplier/webhook', '/api/admin/settings', '/api/admin/products']) {
         const res = await req(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
         assert.equal(res.status, 404, 'POST ' + path + ' expected 404 got ' + res.status);
         if (path === '/api/admin/auth/login') assert.equal(res.headers.get('set-cookie'), null);

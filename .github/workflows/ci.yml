@@ -98,8 +98,25 @@ jobs:
       - run: pnpm build:packages
       - name: Apply tracked migrations to disposable PostgreSQL
         run: pnpm --filter @tindiovault/db db:deploy
+      - name: P08 operational script syntax
+        run: |
+          node --check scripts/p08-backup.mjs
+          node --check scripts/p08-restore.mjs
+          node --check scripts/p08-monitor.mjs
       - name: Required real PostgreSQL and Redis worker tests
         run: pnpm exec vitest run tests/integration/bullmq-redis.integration.test.ts
+      - name: P08 backup guard unit tests
+        run: node --test tests/ops/p08-backup-guards.test.mjs
+      - name: Install disposable PostgreSQL backup tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y age postgresql-client
+          pg_dump --version
+          age --version
+      - name: Required encrypted recovery drill
+        env:
+          P08_DISPOSABLE_CI_DRILL: "true"
+        run: bash scripts/p08-recovery-drill.sh
 
   dependency-audit:
     runs-on: ubuntu-latest

@@ -35,7 +35,7 @@ flowchart LR
 | `packages/core` | Environment validation (`zod` + credential decode check), secret redaction (`conn_`, `sk_`, `larastock.store`, `codes`), Telegram `initData` HMAC-SHA256 verification, Admin RBAC & auth, `SupplierAdapter` contract (`MockStockLaraAdapter` + `StockLaraAdapter` + legacy unverified `HttpStockLaraAdapter` stub), `resolveStockLaraCredentials`, pricing/profitability engine, and domain services (`CatalogService`, `CartService`, `OrderService`, `PaymentService`, `FulfillmentService`, `RefundService`, `SupportService`, `AnalyticsService`). |
 | `apps/bot` | `grammY` bot (private chat guard, `/start`, main menu, inline catalog/categories/search with `Unlimited`/`Instant`/`Manual` display, single-unit live checkout UI, `pre_checkout_query` validation, `successful_payment` + outbox dispatch, `protect_content: true` private credential delivery, `/support`, `/paysupport`, `/terms`, refunds, allowlisted `/sync` & `/supplierbalance`). |
 | `apps/worker` | `BullMQ` workers, Redis `SET NX PX` lease locks, distributed Redis rate limiting (`rate-limit:stock-lara`), 10s `FulfillmentOutbox` drain, 60s attempt-free stranded order recovery, 15s private `DeliveryNotification` delivery with 403 backoff, 30s `/changes` cursor polling, 5m catalog sync, 30s reconciliation sweep, 20s `WorkerHeartbeat`, and daily reports. |
-| `apps/web` | `Next.js` App Router serving `/miniapp`, `/admin`, and `/api/*` (`/api/health` with minimal public liveness + authenticated diagnostic readiness, `/api/miniapp/*`, `/api/admin/*`, `/api/telegram/webhook`, `/api/supplier/webhook` rejected in live `http` polling-first mode). |
+| `apps/web` | `Next.js` App Router serving `/miniapp`, `/admin`, and `/api/*` (`/api/health` with minimal public readiness; `/api/admin/health` with current-session RBAC diagnostics, `/api/miniapp/*`, `/api/admin/*`, `/api/telegram/webhook`, `/api/supplier/webhook` rejected in live `http` polling-first mode). |
 
 ## 3. Payment & Fulfillment State Machine
 
@@ -94,3 +94,7 @@ stateDiagram-v2
 - **Local Development:** Node.js + embedded `PGlite` PostgreSQL (or `docker compose up` for PostgreSQL 16 + Redis 7) + `MockStockLaraAdapter` + `ENABLE_LIVE_PAYMENTS=false`.
 - **Staging:** Vercel preview/staging (`apps/web`) + Railway staging (`apps/bot`, `apps/worker`) + Supabase staging DB + Redis, running Telegram Test Environment / dry-run checkout with `MockStockLaraAdapter`.
 - **Production (Requires Explicit Owner Approval):** Vercel (`apps/web`), Railway (`apps/bot` webhook mode, `apps/worker`), Supabase PostgreSQL (PITR backups enabled), managed Redis, `ENABLE_LIVE_PAYMENTS=true` & `ENABLE_LIVE_SUPPLIER_PURCHASES=true` enabled only after integration tests pass and owner authorizes Stock Lara API specs.
+
+## P08 Reliability
+
+PostgreSQL is the authoritative store for admin sessions and financial data. P08 admin sessions use hashed opaque tokens, server-side revocation and credential epochs. Admin browser mutations require the configured same origin. Redis enforces shared rate limits in deployed runtimes; public health is minimal. See `docs/production/P08_RUNBOOK.md` for owner-operated encrypted recovery and rollout gates.
