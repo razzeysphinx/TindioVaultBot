@@ -29,7 +29,7 @@ base_path="$PATH"
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=postgres PGPASSWORD=postgres
 export ENABLE_LIVE_PAYMENTS=false ENABLE_LIVE_SUPPLIER_PURCHASES=false ENABLE_TELEGRAM_LEDGER_READS=false SUPPLIER_ADAPTER_MODE=mock
 export TINDIOVAULT_MOCK_STAGING=false TINDIOVAULT_HOSTED_TEST=false
-export P08_PRIVATE_MOCK_ONLY=true
+export P08_PRIVATE_MOCK_ONLY=true P08_OPERATION_APPROVAL=BACKUP
 export P08_BACKUP_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:5432/tindiovault_p08_fixture_pq_ci?schema=public'
 export DELIVERY_ENCRYPTION_KEY=$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")
 
