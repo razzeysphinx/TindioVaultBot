@@ -2,6 +2,8 @@
 
 **Disposition:** P08 engineering Gate A passed on `production/08-reliability-recovery` at application commit `fde2468c06c4c22ea01367146909834553704a75`. P08 Gate B backup and snapshot security corrections (S03) and the `age v1.4.0` hybrid recipient hotfix passed engineering verification on `production/08-reliability-recovery` at code/test commits `bc8d70f50b7c48b05755fa38eb2001df2cd9481d` ([CI run 48035225701](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/48035225701)) and `965aca448db6e542cdb1f40ed7e60b0af85e9360` ([CI run 48048738606](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/48048738606)). Private hosted migration, deployment, actual owner backup/restore execution, external alert delivery, and commercial launch remain **NOT_RUN / NOT_AUTHORIZED**. The P07 private mock staging deployment remains on its previously verified application commit `d4895954a86461de19558658867241e5e2ff6398`.
 
+The [2026-12-11 Gate B readiness inventory](P08_GATE_B_READINESS_2026-12-11.md) records current read-only Railway and GitHub evidence and the remaining commercial MVP gates. It does not change the hosted rollout status above.
+
 ## Baseline, package, and audit
 
 - Exact P07 baseline: `fdf54c7fcd2bb8cdbd7489351b4152e9a18f8d64`; local and remote P07 heads matched before branching. The checkout was clean. The P08 ZIP was extracted outside the repository, and all 30 listed source checksums matched `SHA256SUMS.txt`. `apply-p08.mjs` previewed 46 changes without writing, then applied them on the dedicated P08 branch.

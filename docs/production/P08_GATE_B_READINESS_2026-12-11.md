@@ -1,0 +1,27 @@
+# P08 Gate B readiness — 2026-12-11
+
+**Status: BLOCKED.** This is a read-only inventory of the existing private mock Railway staging project. It is not evidence that a hosted backup, restore, migration, deployment, live payment, or supplier purchase succeeded. The Railway environment is named `production`, but remains private mock staging.
+
+## Verified state
+
+- The P08 branch head `b029238a1656920877d263c6b3d81dcac0ac6e2b` had all four CI jobs green in [run 48049726253](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/48049726253). The latest P08 automated count is 189 (72 ordinary Vitest, 21 PostgreSQL/Redis Vitest, 83 Playwright, 13 backup/snapshot/recipient guards). This does not verify hosted recovery or real commerce.
+- Railway's `TindioVault-Staging` project reported Web, Worker, PostgreSQL 16, and Redis 7 online, one running replica each, no active issues, and no staged changes. Web and Worker use `Dockerfile.web` and `Dockerfile.worker`, respectively. PostgreSQL and Redis have private endpoints and no public TCP proxies; Web has the sole public service domain.
+- An unauthenticated GET to the public Web `/api/health` returned HTTP 200; GET `/admin` returned HTTP 404. These checks did not authenticate or access the hosted database directly.
+- Web's configured source and latest successful deployment both identify P07 application commit `d4895954a86461de19558658867241e5e2ff6398`. Worker's latest successful deployment identifies `d4895954a86461de19558658867241e5e2ff6398`, while its configured source remains pinned to `3535081f37ce003ea8e24e896646fadc3e627108`. Its configured restart retry count is 3, but the Railway config response omits `restartPolicyType`; the previous staged `ON_FAILURE` value is not runtime proof. Verify and pin the intended source and restart policy before any future deployment.
+- Railway listed **zero PostgreSQL backups**, **zero backup schedules**, and **zero monitors**. An independent external alert delivery path was not demonstrated. GitHub's branch protection API returned HTTP 404 (`Branch not protected`) for `master`.
+- Only service variable **names** were inspected. No variable values, private credential files, keys, hosted database rows, logs, or Telegram ledger data were read. No Railway configuration, volume, webhook, or deployment was changed.
+
+## Required owner-operated sequence
+
+1. Select an owner-controlled private maintenance host and confirm trial capacity. Keep database and Redis private. Confirm custody of the original `DELIVERY_ENCRYPTION_KEY`, an offline `age` identity, the matching public recipient, and a separate trusted manifest location. Do not place these in the repository or CI logs.
+2. Use the [P08 runbook](P08_RUNBOOK.md) to take a snapshot-consistent encrypted logical backup of the existing mock staging database. Verify the archive and trusted manifest, copy the encrypted archive to an independent failure domain, and restore it into a **new empty isolated** PostgreSQL 16 database. Verify schema/count evidence and authenticated delivery decryption with the original key; record the measured time and data-loss window. A Railway volume snapshot alone does not satisfy this restore proof.
+3. Establish an independent health/alert channel and prove both failure and recovery notifications. Review the Worker source SHA and restart policy discrepancy. Decide and record a backup schedule and retention plan that fits capacity; do not enable a paid plan implicitly.
+4. Only after Gate B evidence and a separate maintenance approval, perform Gate C's additive migration `0006_admin_reliability` on the existing staging database and deploy the exact CI-passed Web/Worker commit. Preserve mock-only and disabled live-transaction gates. Do not merge to `master` or treat this as commercial launch.
+
+## Commercial MVP dependencies after staging readiness
+
+- **Payments:** Telegram Stars (`XTR`) is the required in-Telegram payment route for these digital goods; a separate card gateway is not required for the bot/Mini App. Existing invoice, pre-checkout, payment, refund, and fulfillment paths are mock-tested, not real-transaction verified. A separately authorized low-value pilot must prove a real charge, durable payment record, supplier handoff, delivery, reconciliation, support, and refund/uncertain-outcome handling before live gates are enabled for customers.
+- **Supply:** Obtain written Stock Lara resale rights and confirmations for wallet currency/debit, purchase idempotency and lookup, order outcomes, and error debit behavior. Re-rotate any credential exposed in the original owner-supplied document if still active. Start with one verified SKU, single-unit live quantity, and funded supplier balance. The four successful owner read-only API calls do not prove purchases or resale rights.
+- **Release:** Complete separate versioned Android/iOS Telegram checks, terms/privacy and dispute review, external monitoring, backup schedule/offsite restore proof, default-branch protection, and explicit owner commercial sign-off. Keep live payments and supplier purchases disabled until those gates are satisfied.
+
+Source evidence: [P05 contract matrix](P05_SUPPLIER_CONTRACT_MATRIX.md), [P07 device verification](P07_TELEGRAM_DEVICE_VERIFICATION.md), [P08 verification](P08_RELIABILITY_VERIFICATION.md), and [P08 runbook](P08_RUNBOOK.md). Telegram's [digital-goods payment rules](https://core.telegram.org/bots/payments-stars) require Stars for sales inside Telegram apps.
