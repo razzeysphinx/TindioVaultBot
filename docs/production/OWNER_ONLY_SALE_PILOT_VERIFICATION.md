@@ -2,7 +2,7 @@
 
 Implementation baseline: `c0b81d97b73b98e4af605d96e7365ba8449077d0`, branch `production/08-reliability-recovery`. The owner approved the [pilot design](OWNER_ONLY_SALE_PILOT_DESIGN.md) and implementation. Hosted migration, deployment and live-gate activation require review of their exact changes after engineering verification. No live transaction is claimed here.
 
-**Engineering disposition: PASS.** Code/test commit `b7b3991f9a6f2dc277f0ae16dcaeef3944599fcc` passed all four jobs in [CI run 48800034760](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/48800034760). The implementation remains disabled and has not been deployed to Railway.
+**Engineering disposition: PASS.** Final code/test commit `fcee134c0a1da13f4eb6580c85bacec54a0a41af` passed all four jobs in [CI run 48801880406](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/48801880406). The initial implementation `b7b3991f9a6f2dc277f0ae16dcaeef3944599fcc` also passed [CI run 48800034760](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/48800034760). Final review extended the cart regression to a supplier switching the selected SKU to manual delivery and corrected filter precedence so this is rejected before insertion as well as at checkout. The full 110-case local Vitest suite, lint and production build were rerun successfully after that correction. The implementation remains disabled and has not been deployed to Railway.
 
 ## Implemented boundary
 
