@@ -11,6 +11,10 @@
 - Railway listed **zero PostgreSQL backups**, **zero backup schedules**, and **zero monitors**. An independent external alert delivery path was not demonstrated. GitHub's branch protection API returned HTTP 404 (`Branch not protected`) for `master`.
 - Only service variable **names** were inspected. No variable values, private credential files, keys, hosted database rows, logs, or Telegram ledger data were read. No Railway configuration, volume, webhook, or deployment was changed.
 
+## Release-control update — 2026-12-11
+
+After the read-only inventory above, `master` branch protection was configured and independently read back through GitHub's branch-protection API. It requires pull requests, strict passing checks named `verify`, `postgres-redis-worker`, `dependency-audit`, and `staging-container-smoke`, and resolution of review conversations. The rule applies to administrators and disallows force pushes and deletion. It requires zero additional approving reviews so the sole owner can merge a PR after checks pass. No pull request was merged, and `master` was not changed. The earlier HTTP 404 finding is historical; this release-control item is now complete.
+
 ## Required owner-operated sequence
 
 1. Select an owner-controlled private maintenance host and confirm trial capacity. Keep database and Redis private. Confirm custody of the original `DELIVERY_ENCRYPTION_KEY`, an offline `age` identity, the matching public recipient, and a separate trusted manifest location. Do not place these in the repository or CI logs.
@@ -22,6 +26,6 @@
 
 - **Payments:** Telegram Stars (`XTR`) is the required in-Telegram payment route for these digital goods; a separate card gateway is not required for the bot/Mini App. Existing invoice, pre-checkout, payment, refund, and fulfillment paths are mock-tested, not real-transaction verified. A separately authorized low-value pilot must prove a real charge, durable payment record, supplier handoff, delivery, reconciliation, support, and refund/uncertain-outcome handling before live gates are enabled for customers.
 - **Supply:** Obtain written Stock Lara resale rights and confirmations for wallet currency/debit, purchase idempotency and lookup, order outcomes, and error debit behavior. Re-rotate any credential exposed in the original owner-supplied document if still active. Start with one verified SKU, single-unit live quantity, and funded supplier balance. The four successful owner read-only API calls do not prove purchases or resale rights.
-- **Release:** Complete separate versioned Android/iOS Telegram checks, terms/privacy and dispute review, external monitoring, backup schedule/offsite restore proof, default-branch protection, and explicit owner commercial sign-off. Keep live payments and supplier purchases disabled until those gates are satisfied.
+- **Release:** Complete separate versioned Android/iOS Telegram checks, terms/privacy and dispute review, external monitoring, backup schedule/offsite restore proof, and explicit owner commercial sign-off. Default-branch protection was completed in the dated update above. Keep live payments and supplier purchases disabled until the remaining gates are satisfied.
 
 Source evidence: [P05 contract matrix](P05_SUPPLIER_CONTRACT_MATRIX.md), [P07 device verification](P07_TELEGRAM_DEVICE_VERIFICATION.md), [P08 verification](P08_RELIABILITY_VERIFICATION.md), and [P08 runbook](P08_RUNBOOK.md). Telegram's [digital-goods payment rules](https://core.telegram.org/bots/payments-stars) require Stars for sales inside Telegram apps.
