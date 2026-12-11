@@ -81,9 +81,9 @@ export async function setCartItemQuantity(
       resaleAuthorized: true,
       supplierDeleted: false,
       supplierSource: env.SUPPLIER_ADAPTER_MODE,
-      ...ownerPilotProductFilter(),
       deliveryMode: { not: "UNKNOWN" },
-      category: { isActive: true }
+      category: { isActive: true },
+      ...ownerPilotProductFilter()
     }
   });
   if (!product) {

@@ -99,6 +99,8 @@ describe("owner pilot durable sale boundary", () => {
     await db.product.update({ where: { id: other.id }, data: { supplierSource: "http" } });
     expect((await listPublicProducts(db)).items.map(i => i.id)).toEqual([productId]);
     await expect(setCartItemQuantity(db, { userId, productId: other.id, quantity: 1 })).rejects.toThrow();
+    await db.product.update({ where: { id: productId }, data: { deliveryMode: "MANUAL" } });
+    await expect(setCartItemQuantity(db, { userId, productId, quantity: 1 })).rejects.toThrow();
   });
   it("denies forged and signed outsider Mini App requests before inserting users", async () => {
     const token = "7123456789:AAH_pilot_test_token_only";
