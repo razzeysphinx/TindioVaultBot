@@ -2,6 +2,8 @@
 
 Implementation baseline: `c0b81d97b73b98e4af605d96e7365ba8449077d0`, branch `production/08-reliability-recovery`. The owner approved the [pilot design](OWNER_ONLY_SALE_PILOT_DESIGN.md) and implementation. Hosted migration, deployment and live-gate activation require review of their exact changes after engineering verification. No live transaction is claimed here.
 
+**Engineering disposition: PASS.** Code/test commit `b7b3991f9a6f2dc277f0ae16dcaeef3944599fcc` passed all four jobs in [CI run 48800034760](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/48800034760). The implementation remains disabled and has not been deployed to Railway.
+
 ## Implemented boundary
 
 The new `TINDIOVAULT_OWNER_PILOT` switch defaults false. It requires exactly one privately configured `PILOT_OWNER_TELEGRAM_ID`, a UTC `PILOT_EXPIRES_AT` no more than 24 hours ahead at startup, HTTP supplier mode, durable BullMQ queue and webhook Bot mode. It rejects mock/hosted-test conflicts and development authentication bypass. An expired configuration may still start so settled payments can be recorded and held for review. The owner's history/support access survives expiry.
@@ -23,6 +25,17 @@ Local results before CI:
 - Full local Playwright run reported `ok` for all **83** cases, then hung during the known Windows webserver teardown. The runner was interrupted and the localhost server was confirmed stopped. This is not a clean local browser-run exit; Linux CI must supply that gate before declaring engineering verification complete.
 
 New tests cover configuration, owner access, forged/signed outsider Mini App requests, Bot outsiders and pre-checkout denial, private HTTP route restrictions, product/price/quantity/expiry checks, durable grant/replay, post-expiry and ungranted payment review, duplicate charge handling, private delivery, and uncertain supplier outcomes without another purchase. A real PG16 CI case uses independent Prisma clients to race different orders for the one grant.
+
+### Final CI evidence
+
+| Job | Actual result |
+|---|---|
+| `verify` | Passed lint, typecheck, production build, **88/88** ordinary/embedded Vitest cases and **83/83** Playwright cases with a clean Linux exit |
+| `postgres-redis-worker` | **22/22** real PG16/Redis7 cases, including the independent-client pilot grant race; **13/13** backup guards; encrypted restore, P07 snapshot and age v1.4.0 compatibility drills passed |
+| `dependency-audit` | Passed |
+| `staging-container-smoke` | Passed existing production-container, failed-init and hosted-access checks |
+
+Combined automated total: **206 passed** (88 + 22 + 83 + 13), retaining all **189 baseline tests** and adding **17** pilot regressions. CI recovery markers include `P08_ENCRYPTED_BACKUP_RESTORE_DRILL_OK`, `P08_P07_SCHEMA_RECOVERY_OK`, and `P08_AGE_V14_PQ_RESTORE_OK`. Disposable CI migrations and drills are not evidence of hosted migration or recovery. The earlier Windows teardown issue remains a local runner limitation, not a clean local browser exit; Linux CI supplied the clean browser gate.
 
 ## Activation review still required
 
