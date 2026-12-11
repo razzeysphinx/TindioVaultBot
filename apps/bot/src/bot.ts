@@ -309,6 +309,16 @@ export function createTelegramBot(options?: {
   });
 
   bot.use(async (ctx, next) => {
+    if (env.TINDIOVAULT_OWNER_PILOT) {
+      // Record real payment updates even after expiry; core verification holds
+      // out-of-scope money for review and never creates another supplier order.
+      if (ctx.message?.successful_payment && isPrivateChat(ctx)) return next();
+      if (!ctx.from || ctx.from.is_bot || !isHostedTester(String(ctx.from.id), env) || (!ctx.preCheckoutQuery && !isPrivateChat(ctx))) {
+        if (ctx.preCheckoutQuery) await ctx.answerPreCheckoutQuery(false, { error_message: "Private owner pilot" });
+        else if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: "Private owner pilot", show_alert: true });
+        return;
+      }
+    }
     if (!env.TINDIOVAULT_HOSTED_TEST) return next();
     if (ctx.preCheckoutQuery) {
       await ctx.answerPreCheckoutQuery(false, {

@@ -584,6 +584,37 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     expect(calls.slice(beforeBlocked).some((c) => String(c.payload.text).includes("Customer suspended"))).toBe(true);
   });
 
+  it("owner pilot blocks outsider messages, callbacks and pre-checkout before creating users", async () => {
+    const previous = { ...process.env };
+    try {
+      Object.assign(process.env, {
+        TINDIOVAULT_OWNER_PILOT: "true", PILOT_OWNER_TELEGRAM_ID: "990001",
+        PILOT_EXPIRES_AT: new Date(Date.now() + 60 * 60 * 1000).toISOString(), BOT_MODE: "webhook",
+        QUEUE_MODE: "bullmq", SUPPLIER_ADAPTER_MODE: "http", ALLOW_DEV_INITDATA_BYPASS: "false",
+        SUPPLIER_API_BASE_URL: "https://larastock.store/api/test-only", SUPPLIER_API_KEY: "synthetic-test-key"
+      }); resetEnvCache();
+      const { bot, calls } = createHarnessBot();
+      await bot.handleUpdate({ update_id: 990002, message: {
+        message_id: 1, date: 1, chat: { id: 990002, type: "private", first_name: "Outsider" },
+        from: { id: 990002, is_bot: false, first_name: "Outsider" }, text: "/start",
+        entities: [{ offset: 0, length: 6, type: "bot_command" }]
+      } });
+      expect(calls).toHaveLength(0);
+      await bot.handleUpdate({ update_id: 990003, callback_query: {
+        id: "pilot-outsider-callback", from: { id: 990002, is_bot: false, first_name: "Outsider" },
+        chat_instance: "pilot-outsider", data: "products:1"
+      } });
+      expect(calls.at(-1)?.method).toBe("answerCallbackQuery");
+      await bot.handleUpdate({ update_id: 990004, pre_checkout_query: {
+        id: "pilot-outsider-query", from: { id: 990002, is_bot: false, first_name: "Outsider" },
+        currency: "XTR", total_amount: 78, invoice_payload: "no-order"
+      } });
+      expect(calls.at(-1)).toMatchObject({ method: "answerPreCheckoutQuery", payload: { ok: false } });
+      expect(await prisma.user.count({ where: { telegramId: "990002" } })).toBe(0);
+      expect(await prisma.order.count()).toBe(0);
+    } finally { process.env = previous; resetEnvCache(); }
+  });
+
   it("hosted bot rejects outsiders before user creation and never approves payment", async () => {
     const previous = { ...process.env };
     const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });

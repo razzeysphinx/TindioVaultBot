@@ -6,6 +6,7 @@ import { redactSecrets } from "../security/redact.js";
 import type { SupplierAdapter } from "../supplier/types.js";
 import { recordAuditLog } from "./audit.service.js";
 import { lockFinancialOrder } from "./financial-lock.js";
+import { OWNER_PILOT_OBSERVED_COST_USD, ownerPilotHasGrant, ownerPilotOrderAllowed } from "./owner-pilot.js";
 
 export class PaymentNotVerifiedError extends Error {
   constructor(orderId: string) {
@@ -68,6 +69,14 @@ export async function processOrderFulfillment(
   // HARD INVARIANT: Never contact supplier without verified payment
   if (preCheck.payments.length === 0) {
     throw new PaymentNotVerifiedError(orderId);
+  }
+  if (env.TINDIOVAULT_OWNER_PILOT && (
+    adapter.mode !== "http" ||
+    !ownerPilotOrderAllowed({ telegramId: preCheck.user.telegramId, totalXtr: preCheck.totalXtr, items: preCheck.items.map(i => ({ quantity: i.quantity, supplierProductId: i.product.supplierProductId, deliveryMode: i.product.deliveryMode, supplierCostUsd: Math.max(Number(i.unitSupplierCostUsd), Number(i.product.supplierCostDecimal)) })) }, env) ||
+    !await ownerPilotHasGrant(prisma, orderId)
+  )) {
+    await prisma.order.updateMany({ where: { id: orderId, status: { in: ["PAID_VERIFIED", "FULFILLMENT_QUEUED"] } }, data: { requiresManualReview: true, failureReason: "Pilot purchase is not permitted; operator review required" } });
+    return { orderId, orderNumber: preCheck.orderNumber, status: "SKIPPED", reason: "Pilot purchase requires review" };
   }
 
   // HARD INVARIANT: Never automatically retry an uncertain or in-flight purchase
@@ -204,7 +213,7 @@ export async function processOrderFulfillment(
     const maxCostForFloor = roundMoney(unitGrossUsd * (1 - minMarginPct / 100), 4);
     const expectedMaxUnitCostUsd =
       adapter.mode === "http"
-        ? Math.min(Number(item.unitSupplierCostUsd), maxCostForFloor)
+        ? Math.min(Number(item.unitSupplierCostUsd), maxCostForFloor, env.TINDIOVAULT_OWNER_PILOT ? OWNER_PILOT_OBSERVED_COST_USD : Infinity)
         : Math.max(Number(item.unitSupplierCostUsd), maxCostForFloor);
 
     const supplierRes = await adapter.createOrder({

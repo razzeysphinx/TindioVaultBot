@@ -90,6 +90,8 @@ pnpm test:e2e
 3. Store `DELIVERY_ENCRYPTION_KEY` in an offline vault/secret manager; encrypted order deliveries cannot be decrypted without the matching key version.
 
 ### Production Activation Checklist (Requires Explicit Owner Approval)
+The default-off [owner sale pilot](docs/production/OWNER_ONLY_SALE_PILOT_VERIFICATION.md) restricts the first trial to one privately configured owner, one approved SKU and at most 78 Stars. It requires a separate reviewed activation; P07 hosted mock mode continues to reject all real payments. See the [pilot design](docs/production/OWNER_ONLY_SALE_PILOT_DESIGN.md) for its permanent one-sale reservation and limitations.
+
 See [STOCK_LARA_INTEGRATION.md](./STOCK_LARA_INTEGRATION.md) for the full GO / NO-GO gate:
 1. Confirm `pnpm build:packages`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, and `pnpm test:e2e` all pass.
 2. Rotate any exposed Stock Lara credentials into secret manager / gitignored `.env`, then execute read-only `node --env-file=.env scripts/stock-lara-probe.mjs`.

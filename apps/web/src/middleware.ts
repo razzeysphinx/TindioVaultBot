@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 export function middleware(req: NextRequest) {
-  if (process.env.TINDIOVAULT_HOSTED_TEST !== "true") {
+  if (process.env.TINDIOVAULT_HOSTED_TEST !== "true" && process.env.TINDIOVAULT_OWNER_PILOT !== "true") {
     return NextResponse.next();
   }
   const path = req.nextUrl.pathname;

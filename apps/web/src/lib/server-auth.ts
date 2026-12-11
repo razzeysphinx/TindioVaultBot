@@ -8,6 +8,7 @@ import {
   consumeP08Rate,
   getEnv,
   isHostedTester,
+  isPrivateStore,
   redactString,
   upsertTelegramUser,
   resolveP08Session,
@@ -179,7 +180,7 @@ export async function getAdminSessionFromRequest(
   req?: NextRequest
 ): Promise<AdminSessionPayload | null> {
   const env = getEnv();
-  if (env.TINDIOVAULT_HOSTED_TEST) return null;
+  if (isPrivateStore(env)) return null;
   let token: string | undefined;
   if (req) {
     token = req.cookies.get(ADMIN_SESSION_COOKIE_NAME)?.value;
@@ -197,7 +198,7 @@ export async function requireAdminSession(
   | { error: NextResponse; session: null }
   | { error: null; session: AdminSessionPayload }
 > {
-  if (getEnv().TINDIOVAULT_HOSTED_TEST) return {error:jsonError(404,"NOT_FOUND","Not found"),session:null};
+  if (isPrivateStore()) return {error:jsonError(404,"NOT_FOUND","Not found"),session:null};
   if (!checkP08AdminOrigin(req)) return {error:jsonError(403,"CSRF_ORIGIN","Request origin not permitted"),session:null};
   const globalLimit=await enforceRateLimit("admin:api:global",1200,60_000);
   if(globalLimit)return {error:globalLimit,session:null};

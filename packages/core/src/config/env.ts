@@ -27,6 +27,9 @@ const envSchema = z
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     TINDIOVAULT_MOCK_STAGING: booleanString,
     TINDIOVAULT_HOSTED_TEST: booleanString,
+    TINDIOVAULT_OWNER_PILOT: booleanString,
+    PILOT_OWNER_TELEGRAM_ID: z.string().default(""),
+    PILOT_EXPIRES_AT: z.string().default(""),
     P08_TEST_ALLOW_MISSING_ORIGIN: booleanString,
     STAGING_TESTER_TELEGRAM_IDS: z.string().max(2048).default(""),
     APP_BRAND_NAME: z.string().min(2).default("TindioVault"),
@@ -98,6 +101,15 @@ const envSchema = z
     DEFAULT_LOW_SUPPLIER_BALANCE_USD: z.coerce.number().nonnegative().default(50.0)
   })
   .superRefine((env, ctx) => {
+    if (env.TINDIOVAULT_OWNER_PILOT && (
+      !/^[1-9][0-9]{0,15}$/.test(env.PILOT_OWNER_TELEGRAM_ID) ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(env.PILOT_EXPIRES_AT) ||
+      !Number.isFinite(Date.parse(env.PILOT_EXPIRES_AT)) ||
+      Date.parse(env.PILOT_EXPIRES_AT) > Date.now() + 24 * 60 * 60 * 1000 ||
+      env.TINDIOVAULT_HOSTED_TEST || env.TINDIOVAULT_MOCK_STAGING ||
+      env.SUPPLIER_ADAPTER_MODE !== "http" || env.QUEUE_MODE !== "bullmq" ||
+      env.BOT_MODE !== "webhook" || env.ALLOW_DEV_INITDATA_BYPASS
+    )) ctx.addIssue({ code: "custom", path: ["TINDIOVAULT_OWNER_PILOT"], message: "Owner pilot requires one owner, UTC expiry, HTTP supplier, durable queue and webhook mode without mock/test modes or authentication bypass" });
     if (env.NODE_ENV === "production" && env.P08_TEST_ALLOW_MISSING_ORIGIN) {
       ctx.addIssue({code:"custom",path:["P08_TEST_ALLOW_MISSING_ORIGIN"],message:"Test-only origin bypass forbidden in production"});
     }
@@ -362,8 +374,13 @@ export function getAdminChatIds(env: AppEnv = getEnv()): string[] {
 }
 
 export function isHostedTester(telegramId: string, env: AppEnv = getEnv()): boolean {
+  if (env.TINDIOVAULT_OWNER_PILOT) return telegramId === env.PILOT_OWNER_TELEGRAM_ID;
   return (
     !env.TINDIOVAULT_HOSTED_TEST ||
     env.STAGING_TESTER_TELEGRAM_IDS.split(",").some((id) => id.trim() === telegramId)
   );
+}
+
+export function isPrivateStore(env: AppEnv = getEnv()): boolean {
+  return env.TINDIOVAULT_HOSTED_TEST || env.TINDIOVAULT_OWNER_PILOT;
 }

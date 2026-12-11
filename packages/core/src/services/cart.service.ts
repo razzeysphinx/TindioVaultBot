@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@tindiovault/db";
 import { getEnv } from "../config/env.js";
 import { hasStock } from "./inventory-policy.js";
+import { ownerPilotOrderAllowed, ownerPilotProductFilter } from "./owner-pilot.js";
 
 export async function getCart(prisma: PrismaClient, userId: string) {
   const source = getEnv().SUPPLIER_ADAPTER_MODE;
@@ -30,7 +31,7 @@ export async function getCart(prisma: PrismaClient, userId: string) {
       quantity: row.quantity,
       unitPriceXtr: row.product.sellingPriceXtr,
       lineTotalXtr: row.product.sellingPriceXtr * row.quantity,
-      available,
+      available: available && ownerPilotOrderAllowed({ telegramId: getEnv().PILOT_OWNER_TELEGRAM_ID, totalXtr: row.product.sellingPriceXtr * row.quantity, items: [{ quantity: row.quantity, supplierProductId: row.product.supplierProductId, deliveryMode: row.product.deliveryMode, supplierCostUsd: Number(row.product.supplierCostDecimal) }] }),
       stock: row.product.supplierStock,
       stockUnlimited: row.product.supplierStockUnlimited,
       deliveryMode: row.product.deliveryMode,
@@ -80,6 +81,7 @@ export async function setCartItemQuantity(
       resaleAuthorized: true,
       supplierDeleted: false,
       supplierSource: env.SUPPLIER_ADAPTER_MODE,
+      ...ownerPilotProductFilter(),
       deliveryMode: { not: "UNKNOWN" },
       category: { isActive: true }
     }

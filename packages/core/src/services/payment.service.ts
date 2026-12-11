@@ -5,6 +5,7 @@ import { recordAuditLog } from "./audit.service.js";
 import { lockCheckoutCustomer, pendingCheckoutWhere } from "./checkout-safety.js";
 import { requireCurrentAcceptance, TermsError } from "./terms.service.js";
 import { hasStock } from "./inventory-policy.js";
+import { ownerPilotHasGrant, ownerPilotOrderAllowed, reserveOwnerPilotSale } from "./owner-pilot.js";
 
 export interface PreCheckoutValidationInput {
   telegramId: string;
@@ -22,6 +23,7 @@ export interface PreCheckoutValidationResult {
 
 export async function isLivePaymentsEnabled(prisma: PrismaClient): Promise<boolean> {
   const env = getEnv();
+  if (env.TINDIOVAULT_OWNER_PILOT && Date.parse(env.PILOT_EXPIRES_AT) <= Date.now()) return false;
   if (
     !env.ENABLE_LIVE_PAYMENTS ||
     !env.ENABLE_LIVE_SUPPLIER_PURCHASES ||
@@ -112,9 +114,12 @@ export async function validatePreCheckout(
       if (!order.expiresAt || order.expiresAt.getTime() <= Date.now()) {
         return { ok: false, reason: "Invoice expired; check order status" };
       }
+      if (!ownerPilotOrderAllowed({ telegramId: order.user.telegramId, totalXtr: order.totalXtr, items: order.items.map(i => ({ quantity: i.quantity, supplierProductId: i.product.supplierProductId, deliveryMode: i.product.deliveryMode, supplierCostUsd: Math.max(Number(i.unitSupplierCostUsd), Number(i.product.supplierCostDecimal)) })) }, env)) {
+        return { ok: false, reason: "Pilot order is not permitted" };
+      }
       if (order.preCheckoutApprovedAt) {
         // Same Telegram query replay is idempotent; a different query must never be approved.
-        return queryId && order.preCheckoutQueryId === queryId
+        return queryId && order.preCheckoutQueryId === queryId && await ownerPilotHasGrant(tx, order.id)
           ? { ok: true, orderId: order.id }
           : { ok: false, reason: "Another payment is awaiting confirmation. Do not pay again." };
       }
@@ -157,6 +162,9 @@ export async function validatePreCheckout(
       // The read-only mock validator without queryId is retained solely for core integration tests; actual bot always claims.
       if (!queryId) {
         return { ok: true, orderId: order.id };
+      }
+      if (!await reserveOwnerPilotSale(tx, order.id)) {
+        return { ok: false, reason: "The pilot sale is reserved or requires review" };
       }
       const claim = await tx.order.updateMany({
         where: { id: order.id, status: "AWAITING_PAYMENT", preCheckoutApprovedAt: null, paidAt: null },
@@ -274,7 +282,7 @@ export async function verifyAndRecordSuccessfulPayment(
 
     const order = await tx.order.findUnique({
       where: { invoicePayload: input.invoicePayload },
-      include: { user: true, items: true }
+      include: { user: true, items: { include: { product: true } } }
     });
 
     if (!order) {
@@ -313,8 +321,14 @@ export async function verifyAndRecordSuccessfulPayment(
       order.status === "EXPIRED" ||
       (order.expiresAt !== null && order.expiresAt.getTime() <= now.getTime());
     const missingClaim = liveMode && !order.preCheckoutApprovedAt;
+    const pilotAllowed = !env.TINDIOVAULT_OWNER_PILOT || (
+      ownerPilotOrderAllowed({ telegramId: order.user.telegramId, totalXtr: order.totalXtr, items: order.items.map(i => ({ quantity: i.quantity, supplierProductId: i.product.supplierProductId, deliveryMode: i.product.deliveryMode, supplierCostUsd: Math.max(Number(i.unitSupplierCostUsd), Number(i.product.supplierCostDecimal)) })) }, env) &&
+      await ownerPilotHasGrant(tx, order.id) && !input.telegramPaymentChargeId.startsWith("DEV-SIM-") && input.providerPaymentChargeId !== "DEV_SANDBOX"
+    );
     const holdReason = input.recoveredFromLedger
       ? "Payment recovered from Telegram ledger; operator review required"
+      : !pilotAllowed
+        ? "Payment received outside the granted pilot scope; operator review required"
       : late
         ? "Payment received after invoice expiry or abandonment; operator review required"
         : order.user.isBlocked

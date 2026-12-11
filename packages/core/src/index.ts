@@ -15,6 +15,7 @@ export * from "./supplier/http-adapter.js";
 export * from "./supplier/factory.js";
 export * from "./services/audit.service.js";
 export * from "./services/inventory-policy.js";
+export * from "./services/owner-pilot.js";
 export * from "./services/catalog.service.js";
 export * from "./services/cart.service.js";
 export * from "./services/checkout-safety.js";

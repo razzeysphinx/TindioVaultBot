@@ -6,6 +6,7 @@ import { recordAuditLog } from "./audit.service.js";
 import { lockCheckoutCustomer, pendingCheckoutWhere } from "./checkout-safety.js";
 import { hasStock } from "./inventory-policy.js";
 import { requireCurrentAcceptance, TermsError } from "./terms.service.js";
+import { ownerPilotBudgetUsed, ownerPilotOrderAllowed } from "./owner-pilot.js";
 
 export interface TelegramProfileInput {
   telegramId: string;
@@ -19,6 +20,10 @@ export async function upsertTelegramUser(
   prisma: PrismaClient,
   profile: TelegramProfileInput
 ) {
+  const env = getEnv();
+  if (env.TINDIOVAULT_OWNER_PILOT && profile.telegramId !== env.PILOT_OWNER_TELEGRAM_ID) {
+    throw new CheckoutValidationError("PILOT_ACCESS_DENIED", "Private owner pilot");
+  }
   return prisma.user.upsert({
     where: { telegramId: profile.telegramId },
     update: {
@@ -121,6 +126,9 @@ export async function createCheckoutOrder(
         throw new CheckoutValidationError("USER_NOT_FOUND", "Customer account not found");
       }
       const user = await tx.user.findUniqueOrThrow({ where: { id: input.userId } });
+      if (env.TINDIOVAULT_OWNER_PILOT && user.telegramId !== env.PILOT_OWNER_TELEGRAM_ID) {
+        throw new CheckoutValidationError("PILOT_ACCESS_DENIED", "Private owner pilot");
+      }
       if (user.isBlocked) {
         throw new CheckoutValidationError("USER_BLOCKED", "Customer account is suspended");
       }
@@ -158,6 +166,9 @@ export async function createCheckoutOrder(
         return existing;
       }
 
+      if (await ownerPilotBudgetUsed(tx)) {
+        throw new CheckoutValidationError("PILOT_BUDGET_USED", "The pilot sale has already been reserved. Check My Orders.");
+      }
       if (env.SUPPLIER_ADAPTER_MODE === "http" && !user.username?.trim()) {
         throw new CheckoutValidationError(
           "USERNAME_REQUIRED",
@@ -316,6 +327,9 @@ export async function createCheckoutOrder(
       }
 
       assertExpectedTotal(input.expectedTotalXtr, totalXtr);
+      if (!ownerPilotOrderAllowed({ telegramId: user.telegramId, totalXtr, items: orderItemsData.map(i => ({ quantity: i.quantity, supplierProductId: productMap.get(i.productId)!.supplierProductId, deliveryMode: i.deliveryModeSnapshot, supplierCostUsd: i.unitSupplierCostUsd })) }, env)) {
+        throw new CheckoutValidationError("PILOT_ORDER_REJECTED", "Pilot checkout is unavailable for this product, amount or time.");
+      }
       const estimatedGrossUsd = roundMoney(totalXtr * xtrRate, 4);
       const estimatedProfitUsd = roundMoney(estimatedGrossUsd - estimatedSupplierCostUsd, 4);
       const invoicePayload = `tv_inv_${randomBytes(12).toString("hex")}`;

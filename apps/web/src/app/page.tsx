@@ -24,6 +24,14 @@ const questions = [
 ];
 
 export default function HomePage() {
+  if (process.env.TINDIOVAULT_OWNER_PILOT === "true") {
+    return (
+      <main className="mx-auto max-w-lg px-6 py-16 text-ink">
+        <h1 className="text-2xl font-semibold">TindioVault private pilot</h1>
+        <p className="mt-3 text-ink-secondary">This store is restricted to its owner during a purchase trial.</p>
+      </main>
+    );
+  }
   if (process.env.TINDIOVAULT_HOSTED_TEST === "true") {
     return (
       <main className="mx-auto max-w-lg px-6 py-16 text-ink">

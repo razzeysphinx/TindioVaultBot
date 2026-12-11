@@ -1,10 +1,10 @@
 import { NextResponse,type NextRequest } from "next/server";
-import { ADMIN_SESSION_COOKIE_NAME,getEnv,revokeP08Session } from "@tindiovault/core";
+import { ADMIN_SESSION_COOKIE_NAME,getEnv,isPrivateStore,revokeP08Session } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
 import { NO_STORE_HEADERS,jsonError,enforceRateLimit } from "@/lib/server-auth";
 import { checkP08AdminOrigin } from "@/lib/p08-admin-origin";
 export async function POST(req:NextRequest){
-  const env=getEnv();if(env.TINDIOVAULT_HOSTED_TEST)return jsonError(404,"NOT_FOUND","Not found");
+  const env=getEnv();if(isPrivateStore(env))return jsonError(404,"NOT_FOUND","Not found");
   if(!checkP08AdminOrigin(req))return jsonError(403,"CSRF_ORIGIN","Request origin not permitted");
   const limited=await enforceRateLimit("admin:logout:global",120,60_000);if(limited)return limited;
   try{await revokeP08Session(getPrisma(),req.cookies.get(ADMIN_SESSION_COOKIE_NAME)?.value);}

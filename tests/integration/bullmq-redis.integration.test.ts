@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { Socket } from "node:net";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -36,6 +37,8 @@ import {
   resetEnvCache,
   resetSharedSupplierAdapter,
   roundMoney,
+  reserveOwnerPilotSale,
+  ownerPilotHasGrant,
   upsertTelegramUser,
   validatePreCheckout,
   verifyAndRecordSuccessfulPayment,
@@ -124,6 +127,62 @@ describe.skipIf(!(pgReady && redisReady))(
         resetEnvCache();
       } finally {
         globalThis.fetch = originalFetch;
+      }
+    });
+
+    it("owner pilot admits one durable sale across independent PostgreSQL clients and configuration resets", async () => {
+      const previous = { ...process.env };
+      const fixtureName = `tindiovault_owner_pilot_${randomUUID().replaceAll("-", "")}`;
+      if (!/^tindiovault_owner_pilot_[a-f0-9]{32}$/.test(fixtureName)) throw new Error("Invalid disposable fixture name");
+      const fixtureUrl = `postgresql://postgres:postgres@127.0.0.1:5432/${fixtureName}?schema=public`;
+      await prisma.$executeRawUnsafe(`CREATE DATABASE "${fixtureName}"`);
+      const fixture = createPrismaClient(fixtureUrl);
+      const first = createPrismaClient(fixtureUrl), second = createPrismaClient(fixtureUrl);
+      const orders: string[] = [];
+      try {
+      execFileSync(process.execPath, ["packages/db/node_modules/prisma/build/index.js", "migrate", "deploy", "--schema", "packages/db/prisma/schema.prisma"], {
+        env: { ...process.env, DATABASE_URL: fixtureUrl, DIRECT_URL: fixtureUrl }, stdio: "pipe", timeout: 20_000, windowsHide: true
+      });
+      await seedDatabase(fixture);
+      const owner = await fixture.user.create({ data: { telegramId: "990001", username: "pilot_owner" } });
+      const category = await fixture.category.findFirstOrThrow();
+      const product = await fixture.product.create({ data: {
+        sku: "PILOT-PG-FIXTURE", title: "Synthetic pilot", slug: "pilot-pg-fixture", shortDescription: "Fixture", description: "Fixture",
+        categoryId: category.id, supplierProductId: "ext_6b0980804dc57b73dee1f18b", supplierSource: "http", supplierCurrency: "USD",
+        supplierCostDecimal: 0.75, supplierStock: 5, sellingPriceXtr: 78, deliveryMode: "INSTANT", resaleAuthorized: true, isActive: true
+      } });
+        if (workerHandle) { await workerHandle.stop(); workerHandle = null; }
+        Object.assign(process.env, {
+          TINDIOVAULT_OWNER_PILOT: "true", PILOT_OWNER_TELEGRAM_ID: "990001", PILOT_EXPIRES_AT: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          TINDIOVAULT_HOSTED_TEST: "false", TINDIOVAULT_MOCK_STAGING: "false", BOT_MODE: "webhook", QUEUE_MODE: "bullmq",
+          SUPPLIER_ADAPTER_MODE: "http", SUPPLIER_API_BASE_URL: "https://larastock.store/api/test-only", SUPPLIER_API_KEY: "synthetic-test-key",
+          SUPPLIER_CONNECTION_CODE: "", ALLOW_DEV_INITDATA_BYPASS: "false"
+        }); resetEnvCache();
+        for (let i = 0; i < 2; i++) {
+          const order = await fixture.order.create({ data: {
+            orderNumber: `PILOT-PG-${i}`, userId: owner.id, totalXtr: 78, xtrUsdPayoutRate: 0.013,
+            estimatedGrossUsd: 1.014, estimatedSupplierCostUsd: 0.75, estimatedProfitUsd: 0.264,
+            invoicePayload: `pilot-pg-invoice-${i}`, idempotencyKey: `pilot-pg-idem-${i}`,
+            items: { create: { productId: product.id, productTitleSnapshot: product.title, skuSnapshot: product.sku,
+              deliveryModeSnapshot: "INSTANT", quantity: 1, unitPriceXtr: 78, lineTotalXtr: 78, unitSupplierCostUsd: 0.75 } }
+          } }); orders.push(order.id);
+        }
+        const results = await Promise.all([
+          first.$transaction(tx => reserveOwnerPilotSale(tx, orders[0]!)),
+          second.$transaction(tx => reserveOwnerPilotSale(tx, orders[1]!))
+        ]);
+        expect(results.filter(Boolean)).toHaveLength(1);
+        const winner = orders[results.indexOf(true)]!, loser = orders[results.indexOf(false)]!;
+        expect(await second.$transaction(tx => reserveOwnerPilotSale(tx, winner))).toBe(true);
+        resetEnvCache();
+        expect(await first.$transaction(tx => reserveOwnerPilotSale(tx, loser))).toBe(false);
+        expect(await ownerPilotHasGrant(second, winner)).toBe(true);
+        expect(await fixture.auditLog.count({ where: { action: "OWNER_PILOT_SALE_GRANTED" } })).toBe(1);
+      } finally {
+        process.env = previous; resetEnvCache();
+        await first.$disconnect(); await second.$disconnect(); await fixture.$disconnect();
+        await prisma.$executeRawUnsafe(`DROP DATABASE "${fixtureName}"`);
+        if (!workerHandle) workerHandle = await startWorkerProcess();
       }
     });
 

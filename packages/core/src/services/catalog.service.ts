@@ -6,6 +6,7 @@ import { redactString } from "../security/redact.js";
 import type { SupplierAdapter } from "../supplier/types.js";
 import { recordAuditLog } from "./audit.service.js";
 import { hasStock } from "./inventory-policy.js";
+import { ownerPilotProductFilter } from "./owner-pilot.js";
 
 export interface PublicProductFilter {
   categorySlug?: string;
@@ -35,6 +36,7 @@ export async function listPublicCategories(prisma: PrismaClient) {
               resaleAuthorized: true,
               supplierDeleted: false,
               supplierSource: source,
+              ...ownerPilotProductFilter(),
               deliveryMode: { not: "UNKNOWN" }
             }
           }
@@ -64,6 +66,7 @@ export async function listPublicProducts(
   const search = filter.search?.trim();
 
   const andClauses: Prisma.ProductWhereInput[] = [
+    ownerPilotProductFilter(),
     { isActive: true },
     { resaleAuthorized: true },
     { supplierDeleted: false },
@@ -154,6 +157,7 @@ export async function getPublicProduct(prisma: PrismaClient, idOrSlug: string) {
   const product = await prisma.product.findFirst({
     where: {
       AND: [
+        ownerPilotProductFilter(),
         { OR: [{ id: idOrSlug }, { slug: idOrSlug }] },
         { isActive: true, resaleAuthorized: true, supplierDeleted: false },
         { supplierSource: source, deliveryMode: { not: "UNKNOWN" } },
