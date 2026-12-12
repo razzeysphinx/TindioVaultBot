@@ -125,6 +125,10 @@ jobs:
           docker run --rm postgres:16 pg_dump --version
           docker run --rm postgres:16 pg_restore --version
           age --version
+      - name: Required retained-data transactional migration drill
+        env:
+          P08_MIGRATION_DRILL_DISPOSABLE: "true"
+        run: node --test tests/ops/p08-transactional-migration.test.mjs
       - name: Required encrypted recovery drill
         env:
           P08_DISPOSABLE_CI_DRILL: "true"
