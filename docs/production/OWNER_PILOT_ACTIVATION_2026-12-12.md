@@ -51,3 +51,17 @@ Owner guidance: fund Stars separately through Telegram's own supported purchase 
 ## Not yet proved
 
 The actual successful charge, durable fulfillment outbox, one supplier purchase/reference, final supplier debit, encrypted delivery and owner retrieval remain **NOT_VERIFIED**. The immediate blocker is the owner's Telegram Stars funding attempt; the exact client/payment-processor cause remains unconfirmed. No Telegram ledger was read, no refund was attempted and no code/key was exposed. Public commercial access, all-product activation, regular offsite recovery/alerts and deferred device coverage remain outside this one-sale approval.
+
+## Funded-owner reopening: 14:05 Asia/Shanghai
+
+This section supersedes the funding blocker and expired first window above; those observations remain historical evidence. The owner reported **Stars ready**, authorizing reopening of the same one-sale pilot, rather than approval for additional sales or public access.
+
+Before reopening, paused both database financial switches and expired both old, unpaid and unapproved invoices through the existing abandonment controls. Inspected zero payment transactions, supplier attempts, deliveries, outbox entries and permanent sale grants. Invoice history was retained; the permanent grant was never reset.
+
+Only the pilot expiry changed in the existing service configuration. Both services redeployed the same application pin `4454c70480b6f20992759ee54e203b4ae3d4d5ab`: Web `9a5116d6-343a-4272-bc8a-e0c2c36694ff`, Worker `1bc42068-7f1d-4c14-968f-b7d03b6258ad`. Credentials and database schema were unchanged.
+
+The restarted Worker initially received HTTP 304 without its in-memory catalog snapshot. Sync correctly failed closed and checkout remained disabled. Do not treat that response as a complete catalog or reconstruct a matching cache from database rows. A normal scheduled refresh subsequently obtained a full validated snapshot at **13:59:36**, followed by another successful refresh. No source workaround or cache bypass was deployed. This remains an observed restart reliability limitation to investigate separately.
+
+At **14:05:24**, the revision-checked, audited transaction reopened both database switches after rechecking the unused financial budget, one approved SKU/unit, price **78 XTR**, supplier cost **USD 0.75**, stock **26**, sufficient supplier balance, fresh HTTP sync and Worker heartbeat. Active verification completed at **14:05:56**: both services reported checkout ready; outsider/invalid authentication were denied; public admin and supplier webhook routes remained 404; Web static secret scan found zero matches; ledger reads remained off. The current cart differs from the original historical preparation hash; this reopening made no cart writes and does not claim the original cart is unchanged.
+
+The configured deadline is **2026-12-12 14:16:04 Asia/Shanghai** (`06:16:04.757Z`). Preparation and restart recovery consumed part of the configured 30-minute window. The owner must open a **fresh Buy Now checkout**, rather than pay an expired invoice. At verification there were still **zero charges, zero supplier attempts and zero permanent grants**. Payment, fulfillment and owner retrieval remain unverified until actual evidence arrives. No application code or tests changed; prior automated test evidence is unchanged, and these runtime checks are not additional automated tests.
