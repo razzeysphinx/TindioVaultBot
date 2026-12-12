@@ -1,6 +1,26 @@
 # P05 Stock Lara supplier contract matrix
 
-Reviewed 2026-12-07. Evidence categories: **DOCUMENTED** means stated in the owner-supplied API document, whose authorship and currentness were not independently verified; **OWNER_READ_SHAPE_PASS** means the owner's sanitized four-request report; **MOCK_TESTED** means local fixtures; **NOT_VERIFIED** means no authoritative behavioral proof; **BLOCKED** means live use is gated. The original document contains credentials and must remain outside this repository.
+## Current evidence — 2026-12-12
+
+The original supplier document contains credentials and remains outside this repository. **DOCUMENTED** describes its stated contract, **READ_ONLY_VERIFIED** means actual authenticated GET evidence, **LOCAL_REPLAY_VERIFIED** means the real implementation exercised against captured data in a disposable database, and **NOT_VERIFIED** means no real behavioral proof. These categories are distinct; a read or replay is not a real purchase guarantee. See the [prepared owner-pilot review](OWNER_PILOT_ACTIVATION_REVIEW_2026-12-12.md).
+
+| Topic | Documented contract | Actual current verification | Remaining behavior / live boundary |
+|---|---|---|---|
+| Authentication | Bearer key / connection code | **READ_ONLY_VERIFIED:** three allowlisted GETs returned 200 using the owner's current local connection; no credential printed or rotated | Purchase permissions and write outcomes remain unexercised; actual hosted transaction gates stay off |
+| Catalog | Account-visible `/products`; hidden items excluded | **READ_ONLY_VERIFIED:** 65 unique products, full 200, no pagination markers, real adapter accepted the snapshot | This is the current response, superseding older counts; atomicity and the reason for catalog changes are not proven |
+| Selected detail | `/product/{id}` shares product schema | **READ_ONLY_VERIFIED:** selected Claude SKU, stock 27, instant delivery; detail and catalog effective price agree at 0.75 | Stock/cost stability through purchase remains unverified |
+| Currency, wallet and pricing | Document states USD product prices and price fields | **READ_ONLY_VERIFIED:** numeric `balance` path, covers one unit. Hosted settings calculate 78 XTR from cost 0.75 using FX 1 and assumed payout 0.013 | Wallet currency/debit/fees/settlement are not independently proved by a numeric balance or pricing calculation; actual debit requires the approved pilot |
+| Safe catalog synchronization | Existing implementation defaults new products inactive/unauthorized | **LOCAL_REPLAY_VERIFIED:** imported all 65 captured DTOs with actual core sync; 65 initially disabled, exactly one published locally and 64 still inactive | No hosted HTTP sync or real product approval performed in this preparation |
+| Pilot checkout policy | One selected owner/SKU/unit; max 78 XTR | **LOCAL_REPLAY_VERIFIED:** 78-XTR cart, quantity two rejected, outsider denied, payment readiness false; existing 209-test engineering suite remains intact | Hosted activation and one personally confirmed Stars invoice remain pending |
+| Idempotency / uncertain outcomes | Same-key purchase deduplication is documented | Existing mocked/disposable concurrency and state-machine tests; no real purchase POST | Real retention, duplicate charging and crash/recovery behavior are not claimed. Never automatically re-POST an uncertain purchase |
+| Purchase / delivery / final debit | Documented purchase and order-status contract | No real purchase, charge, delivery, refund or ledger request made | Actual end-to-end evidence requires the bounded owner pilot; no atomic provider debit cap is documented |
+| Shared quota / private boundaries | Documented 30 requests/minute/key | Subsequent P06–P08 engineering verified shared Redis quota/fail-closed behavior; current reads were sequential and spaced. Hosted admin and supplier webhook remain 404 | The historical P05 worker-only limiter entry below is superseded; supplier incoming webhooks remain disabled and are not required for the polling-based pilot |
+
+Current conclusion: read-only supplier readiness and the disposable catalog rehearsal **passed**. This does not turn a documented guarantee into an observed live guarantee, publish all catalog products, enable transaction switches or authorize public launch. The original owner report's 75 products/12 change events remains historical evidence; `/changes` was not rerun in this three-request preparation. No additional provider message or invented API endpoint is required to describe what has actually been verified.
+
+## Historical P05 matrix — 2026-12-07
+
+The following records the state at P05; its blanket BLOCKED labels and missing-P06 controls are historical, superseded by the current evidence above and later phase reports. Evidence categories then used: **DOCUMENTED** for the supplied document, **OWNER_READ_SHAPE_PASS** for the owner's four-request report, **MOCK_TESTED** for fixtures, **NOT_VERIFIED** for unproved behavior, and **BLOCKED** for disabled live use.
 
 | Topic | Documented statement | Owner read / mock evidence | Remaining unverified behavior and gate |
 |---|---|---|---|
