@@ -11,6 +11,8 @@ After the preparation below, the owner approved and completed the [private one-s
 | Idempotency and recovery | **LIVE_PILOT_VERIFIED:** exactly one charge, attempt and permanent grant; existing mocked/disposable concurrency tests retained | This successful sale does not exercise real duplicate POST retention, ambiguous timeout, refund or crash recovery |
 | Restart catalog freshness | **LIVE_OBSERVED:** cold-cache 304 rejected, checkout blocked, later complete scheduled snapshot accepted (64 products) | Supplier conditional-response behavior and restart recovery delay; no acceptance of an unverified snapshot |
 
+The owner subsequently approved the [public storefront release](PUBLIC_STOREFRONT_RELEASE_2026-12-12.md). At 18:23 Asia/Shanghai, deployed runtime/API evidence verified 63 reviewed real products listed, 57 in stock, public customer browsing, private admin routes, fresh HTTP sync and unchanged pilot financial history. One supplier test item remains disabled. Both environment and database transaction gates remain off because the owner has not confirmed supplier-wallet funding. The release passed 236 tests and all four CI jobs. Capacity and support regressions use synthetic/local fixtures; they do not claim real write behavior for all listed products or the manual-delivery SKU.
+
 The following preparation table is historical evidence from before activation; its pending/write-unexercised statements are superseded only to the limited extent described above. Documented guarantees, mocked tests and one successful live transaction remain distinct categories.
 
 ## Preparation evidence — 2026-12-12, before activation

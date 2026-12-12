@@ -52,3 +52,29 @@ Verify runtime commit, public storefront access, owner-authenticated full-catalo
 **Outstanding financial gate:** wait for the owner's Lara funding confirmation, then obtain a fresh validated supplier balance/snapshot and Worker heartbeat. The most expensive reviewed unit currently costs USD 43.50; additional concurrent sales need additional working funds. Do not automatically top up, withdraw Stars or enable a ledger. Public browsing is not proof that payments are open. Stars settlement/withdrawal and broader real product behavior remain unverified beyond the working owner-delivered Claude unit.
 
 Rollback begins by closing new checkout and keeping admin protected. Restore the private pilot configuration before rolling back to a source revision that lacks the independent admin switch; never put the older source into public mode with admin unprotected. Preserve all orders, payment evidence, deliveries, reservations and the permanent pilot grant.
+
+## Actual public browsing deployment and verification
+
+**Public storefront deployed; commercial checkout is still closed pending funding.** Implementation commit `933eeca618f86ed0bf7522fa6b25edefe2466af8` passed all four jobs in [CI run 48961970525](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/48961970525). This includes the 236-test total, container startup, existing encrypted recovery/compatibility drills and dependency audit.
+
+At **18:20:29 Asia/Shanghai**, configured both services for public customers, independent admin protection and built-in support. Both environment transaction gates were explicitly set **false**. Readback verified all unrelated values unchanged, including credentials, URLs and webhook secrets. The existing owner is the sole configured private support operator; their identifier is excluded from this report. Database transaction gates remained false throughout.
+
+| Service | Successful deployment | Actual source |
+|---|---|---|
+| Web | `e2a5d6b0-b177-443a-9f4f-9c6f0be493d6` | `933eeca618f86ed0bf7522fa6b25edefe2466af8` |
+| Worker | `0cccb98b-62a0-429b-8ed4-1d032920d88b` | `933eeca618f86ed0bf7522fa6b25edefe2466af8` |
+
+Worker became successful at **18:21:50** and Web at **18:22:06**. The existing Postgres/Redis deployments and volumes were unchanged. No migration, credential rotation, Telegram webhook change, hosting-plan upgrade or master merge occurred. Exact source pins remain in place so documentation pushes do not redeploy application code.
+
+Live read-only UI checks completed at **18:23:10** against the deployed service at **390px and 1280px**. Each viewport displayed 24 catalog cards on its first page, zero horizontal overflow, and the configured built-in support contact. The browser issued **zero Mini App mutation requests**; no checkout, order, payment, refund or synthetic hosted customer was created by these checks. These are headless live-Web checks using the existing owner's authenticated session, not new physical-device evidence.
+
+Runtime/API checks completed at **18:23:14**:
+
+- Authenticated catalog pagination returned **63 unique products across two 50-item API pages**, with **57 currently in stock**. Availability changed from the earlier snapshot, as expected for live supplier inventory. Supplier test items and unknown delivery modes were absent.
+- Root/Mini App routes returned 200; unsigned/invalid Mini App authentication was denied. Public customer eligibility was confirmed without creating an artificial customer.
+- Admin pages, login/logout, admin APIs and detailed health returned 404. The HTTP supplier webhook remained disabled (503); Telegram ledger access remained false.
+- Both environment and database payment/purchase switches were false; core and bootstrap checkout readiness were false. The existing fulfilled order and delivery remained accessible, with exactly **one payment, one supplier attempt and one permanent pilot grant**.
+- Worker heartbeat and successful HTTP catalog sync were fresh. `/app/scripts/p06-staging-init.mjs` was present in the Worker image.
+- Web runtime matched the exact commit and its 61 static files contained **zero matches for actual configured private-secret values**.
+
+The only intended next financial action is owner supplier-wallet funding outside the app, followed by explicit funding confirmation and a fresh readiness check. Public browsing is available now; payment activation has not occurred. The owner confirmed **Not funded yet**, and later “proceed” messages did not claim the top-up was complete.

@@ -10,7 +10,7 @@ The Mini App now performs bounded authenticated GET refreshes for its held/appro
 
 Background list updates retain existing order cards and inputs instead of replacing them with loading skeletons. Transient read failures retain the confirmed list. A confirmed paid order from a manual refresh clears the local payment hold and replaces the obsolete notice even when the individual payment-status read failed. The authenticated order list exposes its existing `requiresManualReview` boolean so this reconciliation preserves review notices. Telegram's native `paid` callback remains insufficient payment evidence.
 
-No schema, dependency, supplier contract, financial state machine, transaction default, credential, webhook or paid hosting plan changed. The completed live pilot stays closed; its permanent one-sale grant and order history remain intact. This engineering change is not deployed to Railway and does not authorize another live purchase or public launch.
+No schema, dependency, supplier contract, financial state machine, transaction default, credential, webhook or paid hosting plan changed during this status-refresh correction. The completed live pilot stays closed; its permanent one-sale grant and order history remain intact. The owner subsequently authorized deployment: both services first ran this correction at `906fc77`, and it is retained in the later [public storefront release](PUBLIC_STOREFRONT_RELEASE_2026-12-12.md). No additional live purchase was needed.
 
 ## Regression evidence
 
@@ -36,4 +36,4 @@ The complete local count is **220 passed, zero skipped** (209 existing plus six 
 
 ## Remaining launch work
 
-The owner privately tried the delivered product and reported **Yes, it works**; this is owner-reported usability evidence for one unit. This source fix needs a separately approved deployment and a device check of delayed confirmation/delivery after deployment; mocked/browser results alone are not that device evidence. The supplier's observed cold-cache 304 restart delay remains a separate reliability issue. Broader product authorization, public customer access and commercial settlement/payout verification remain outside the completed one-sale pilot. No additional payment is needed to reproduce this UI defect locally.
+The owner privately tried the delivered product and reported **Yes, it works**; this is owner-reported usability evidence for one unit. Deployment and broader catalog/public browsing were subsequently authorized and executed in the public storefront release; checkout remains closed pending funding. A physical-device check of delayed confirmation/delivery remains separate from the mocked browser regression and live read-only viewport checks. The supplier's observed cold-cache 304 restart delay and commercial settlement/payout verification remain separate limits. No additional payment is needed to reproduce this UI defect locally.
