@@ -1,5 +1,7 @@
 # MVP automation and Mini App notifications — 2026-12-12
 
+**Historical verification:** this report records the financially paused release at 19:46–19:48. The owner later explicitly authorized [public sales activation at 20:52](PUBLIC_SALES_ACTIVATION_2026-12-12.md); that report governs the current runtime sales status. The earlier live-off measurements below remain preserved as evidence.
+
 The owner authorized completing non-funding MVP work, including deployment, while leaving supplier funding and payment activation for last. The latest instruction requires Mini App notifications to float, dismiss and swipe without disrupting the app. This release follows the [verified public storefront release](PUBLIC_STOREFRONT_RELEASE_2026-12-12.md); that report remains the historical record for `933eeca`.
 
 ## Changes
