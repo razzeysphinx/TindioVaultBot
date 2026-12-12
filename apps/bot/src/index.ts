@@ -30,6 +30,7 @@ if (isEntry) {
   bot.api
     .setMyCommands([
       { command: "start", description: "Open TindioVault main menu" },
+      { command: "products", description: "Browse product categories and variants" },
       { command: "search", description: "Search verified digital products" },
       { command: "cancel", description: "Cancel current input and return to menu" },
       { command: "support", description: "Open a customer support ticket" },

@@ -7,9 +7,11 @@ import type { SupplierAdapter } from "../supplier/types.js";
 import { recordAuditLog } from "./audit.service.js";
 import { hasStock } from "./inventory-policy.js";
 import { ownerPilotProductFilter } from "./owner-pilot.js";
+import { getProductCatalogGroup } from "./catalog-groups.js";
 
 export interface PublicProductFilter {
   categorySlug?: string;
+  groupSlug?: string;
   search?: string;
   inStockOnly?: boolean;
   featuredOnly?: boolean;
@@ -20,6 +22,23 @@ export interface PublicProductFilter {
 
 function getRuntimeSupplierSource(): "mock" | "http" {
   return getEnv().SUPPLIER_ADAPTER_MODE;
+}
+
+function publicProductConditions(): Prisma.ProductWhereInput[] {
+  return [ownerPilotProductFilter(), { isActive: true }, { resaleAuthorized: true },
+    { supplierDeleted: false }, { supplierSource: getRuntimeSupplierSource() },
+    { deliveryMode: { not: "UNKNOWN" } }, { category: { isActive: true } }];
+}
+
+export async function listPublicProductGroups(prisma: PrismaClient) {
+  const products = await prisma.product.findMany({ where: { AND: publicProductConditions() }, select: { title: true } });
+  const groups = new Map<string, ReturnType<typeof getProductCatalogGroup> & { productCount: number }>();
+  for (const product of products) {
+    const group = getProductCatalogGroup(product.title), entry = groups.get(group.slug);
+    if (entry) entry.productCount++;
+    else groups.set(group.slug, { ...group, productCount: 1 });
+  }
+  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, "en"));
 }
 
 export async function listPublicCategories(prisma: PrismaClient) {
@@ -60,18 +79,12 @@ export async function listPublicProducts(
   prisma: PrismaClient,
   filter: PublicProductFilter = {}
 ) {
-  const source = getRuntimeSupplierSource();
   const page = Math.max(1, filter.page ?? 1);
   const pageSize = Math.min(50, Math.max(1, filter.pageSize ?? 12));
   const search = filter.search?.trim();
 
   const andClauses: Prisma.ProductWhereInput[] = [
-    ownerPilotProductFilter(),
-    { isActive: true },
-    { resaleAuthorized: true },
-    { supplierDeleted: false },
-    { supplierSource: source },
-    { deliveryMode: { not: "UNKNOWN" } },
+    ...publicProductConditions(),
     {
       category: {
         isActive: true,
@@ -79,6 +92,11 @@ export async function listPublicProducts(
       }
     }
   ];
+
+  if (filter.groupSlug) {
+    const candidates = await prisma.product.findMany({ where: { AND: andClauses }, select: { id: true, title: true } });
+    andClauses.push({ id: { in: candidates.filter(product => getProductCatalogGroup(product.title).slug === filter.groupSlug).map(product => product.id) } });
+  }
 
   if (filter.featuredOnly) {
     andClauses.push({ isFeatured: true });

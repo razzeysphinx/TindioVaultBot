@@ -11,6 +11,15 @@ const FORBIDDEN_PROD_BOT_TOKENS = new Set([
   "0000000000:REPLACE_WITH_DEV_BOT_TOKEN"
 ]);
 
+const telegramCommunityUrl = z.string().trim().max(256).default("").refine(value => {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname === "t.me" && !url.port && !url.username && !url.password && !url.search && !url.hash &&
+      /^\/(?:[A-Za-z0-9_]{5,32}|\+[A-Za-z0-9_-]{8,128})$/.test(url.pathname);
+  } catch { return false; }
+}, "Use a Telegram channel/group https://t.me link, or leave empty");
+
 const FORBIDDEN_PROD_SECRETS = new Set([
   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "dev-only-admin-session-secret-replace-before-production-0001",
@@ -35,6 +44,8 @@ const envSchema = z
     STAGING_TESTER_TELEGRAM_IDS: z.string().max(2048).default(""),
     APP_BRAND_NAME: z.string().min(2).default("TindioVault"),
     APP_SUPPORT_HANDLE: z.string().min(2).default("@TindioVaultSupport"),
+    APP_UPDATES_URL: telegramCommunityUrl,
+    APP_COMMUNITY_URL: telegramCommunityUrl,
     NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
     NEXT_PUBLIC_MINIAPP_URL: z.string().url().default("http://localhost:3000/miniapp"),
 

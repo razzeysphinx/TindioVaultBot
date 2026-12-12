@@ -13,7 +13,9 @@ import {
   getPublicProduct,
   isHostedTester,
   isLivePaymentsEnabled,
-  listPublicCategories,
+  getCatalogGroup,
+  getProductCatalogGroup,
+  listPublicProductGroups,
   listPublicProducts,
   listUserOrders,
   redactString,
@@ -52,8 +54,13 @@ function buildMainMenuKeyboard(): InlineKeyboard {
   if (env.NEXT_PUBLIC_MINIAPP_URL.startsWith("https://")) {
     kb.webApp("🛍 Open Store", env.NEXT_PUBLIC_MINIAPP_URL).row();
   }
-  kb.text("📦 Products", "cat:all:1").text("🧾 My Orders", "orders:1").row()
+  kb.text("📦 Products", "browse:groups:1").text("🧾 My Orders", "orders:1").row()
     .text("🛟 Support", "support:menu").text("📜 Terms", "terms:view");
+  if (env.APP_UPDATES_URL || env.APP_COMMUNITY_URL) {
+    kb.row();
+    if (env.APP_UPDATES_URL) kb.url("📣 Stock Updates", env.APP_UPDATES_URL);
+    if (env.APP_COMMUNITY_URL) kb.url("💬 Community", env.APP_COMMUNITY_URL);
+  }
   return kb;
 }
 
@@ -148,13 +155,17 @@ async function ensureCustomer(prisma: PrismaClient, ctx: Context) {
 async function renderCatalogPage(
   ctx: Context,
   prisma: PrismaClient,
-  options: { categorySlug?: string; search?: string; page: number }
+  options: { categorySlug?: string; groupSlug?: string; inStockOnly?: boolean; sort?: "price_asc" | "price_desc"; search?: string; page: number }
 ) {
   if (!isPrivateChat(ctx)) return;
+  if (ctx.from) pendingInputByTelegramId.delete(String(ctx.from.id));
   const search = options.search?.trim().slice(0, 200);
   const page = Number.isSafeInteger(options.page) && options.page > 0 ? Math.min(options.page, 10000) : 1;
   const res = await listPublicProducts(prisma, {
     categorySlug: options.categorySlug,
+    groupSlug: options.groupSlug,
+    inStockOnly: options.inStockOnly,
+    sort: options.sort,
     search,
     page,
     pageSize: 6
@@ -164,11 +175,13 @@ async function renderCatalogPage(
     const deliveryIcon = item.deliveryMode === "MANUAL" ? "🤝" : item.deliveryMode === "INSTANT" ? "⚡" : "•";
     const stock = !item.inStock ? "Out of stock" : item.stockUnlimited ? "Unlimited" : `${item.stock} left`;
     const titleChars = Array.from(item.title);
-    const title = titleChars.length > 32 ? titleChars.slice(0, 31).join("") + "…" : item.title;
+    const titleLimit = options.groupSlug ? 48 : 32;
+    const title = titleChars.length > titleLimit ? titleChars.slice(0, titleLimit - 1).join("") + "…" : item.title;
     kb.text(`${deliveryIcon} ${title} · ⭐${item.sellingPriceXtr} · ${stock}`, `prod:${item.id}:1`).row();
   }
   const navPrefix = options.categorySlug ? `cat:slug:${options.categorySlug}` : "cat:all";
   const pageCallback = (n: number) => {
+    if (options.groupSlug) return groupPageCallback(options.groupSlug, n, options.inStockOnly, options.sort);
     if (search) return safeSearchCallback(search, n);
     const data = `${navPrefix}:${n}`;
     return Buffer.byteLength(data, "utf8") <= 64 ? data : null;
@@ -178,11 +191,17 @@ async function renderCatalogPage(
   if (prev) kb.text("‹ Previous", prev);
   if (next) kb.text("Next ›", next);
   if (prev || next) kb.row();
+  if (options.groupSlug) {
+    kb.text(options.inStockOnly ? "📦 Show all stock" : "✅ In stock only", groupPageCallback(options.groupSlug, 1, !options.inStockOnly, options.sort))
+      .text(options.sort === "price_desc" ? "⭐ Price: low first" : "⭐ Price: high first", groupPageCallback(options.groupSlug, 1, options.inStockOnly, options.sort === "price_desc" ? "price_asc" : "price_desc")).row();
+    kb.text("↻ Refresh", groupPageCallback(options.groupSlug, page, options.inStockOnly, options.sort)).row();
+  }
   kb.text("🔍 Search", "search:prompt").text("🗂 Categories", "categories").row();
-  if (search || options.categorySlug) kb.text("All Products", "cat:all:1").row();
+  if (search || options.categorySlug || options.groupSlug) kb.text("All Products", "cat:all:1").row();
   kb.text("🏠 Main Menu", "menu:home");
   const categoryName = options.categorySlug ? res.items[0]?.category.name : undefined;
-  const heading = search ? `<b>Results for “${escapeHtml(search)}”</b>`
+  const group = options.groupSlug ? getCatalogGroup(options.groupSlug) : undefined;
+  const heading = group ? `${group.icon} <b>${escapeHtml(group.name)}</b>` : search ? `<b>Results for “${escapeHtml(search)}”</b>`
     : categoryName ? `<b>${escapeHtml(categoryName)}</b>` : "<b>Browse products</b>";
   const paginationUnavailable = res.page < res.totalPages && !next;
   const body = [heading, "", res.items.length === 0
@@ -191,6 +210,28 @@ async function renderCatalogPage(
     paginationUnavailable ? "Refine your search or use Open Store from the main menu (when available) to see more." : ""
   ].filter(Boolean).join("\n\n");
   await editOrReply(ctx, body, kb);
+}
+
+function groupPageCallback(slug: string, page: number, inStock = false, sort = "price_asc") {
+  return `browse:g:${slug}:${page}:${inStock ? "s" : "a"}:${sort === "price_desc" ? "h" : "l"}`;
+}
+
+async function renderCatalogGroups(ctx: Context, prisma: PrismaClient, requestedPage: number) {
+  if (!isPrivateChat(ctx)) return;
+  if (ctx.from) pendingInputByTelegramId.delete(String(ctx.from.id));
+  const groups = await listPublicProductGroups(prisma), pages = Math.max(1, Math.ceil(groups.length / 24));
+  const page = Math.max(1, Math.min(pages, Number.isSafeInteger(requestedPage) ? requestedPage : 1));
+  const kb = new InlineKeyboard(), visible = groups.slice((page - 1) * 24, page * 24);
+  visible.forEach((group, index) => {
+    kb.text(`${group.icon} ${group.name} (${group.productCount})`, groupPageCallback(group.slug, 1));
+    if (index % 2 === 1 || index === visible.length - 1) kb.row();
+  });
+  if (page > 1) kb.text("‹ Previous", `browse:groups:${page - 1}`);
+  if (page < pages) kb.text("Next ›", `browse:groups:${page + 1}`);
+  if (pages > 1) kb.row();
+  kb.text("↻ Refresh", `browse:groups:${page}`).text("🔍 Search", "search:prompt").row();
+  kb.text("📦 All Products", "cat:all:1").text("🏠 Menu", "menu:home");
+  await editOrReply(ctx, groups.length ? `🗂 <b>Product Categories</b>\n\nChoose a product family to see its variants. Counts show listed products, not stock units.\nPage ${page} of ${pages}` : "🗂 <b>Product Categories</b>\n\nNo products are currently listed. Refresh or contact /support.", kb);
 }
 
 async function renderProductDetail(
@@ -228,7 +269,9 @@ async function renderProductDetail(
   } else {
     kb.text("⛔ Currently Out of Stock", "noop").row();
   }
-  kb.text("📦 Products", "cat:all:1").text("🔍 Search", "search:prompt").row().text("🏠 Menu", "menu:home");
+  const group = getProductCatalogGroup(product.title);
+  kb.text(`↩ ${group.name}`, groupPageCallback(group.slug, 1)).row();
+  kb.text("📦 Categories", "browse:groups:1").text("🔍 Search", "search:prompt").row().text("🏠 Menu", "menu:home");
 
   const lines = [
     `<b>${escapeHtml(product.title)}</b>`,
@@ -398,6 +441,8 @@ export function createTelegramBot(options?: {
     }
 
     if (ctx.from) pendingInputByTelegramId.delete(String(ctx.from.id));
+    const productLink = /^product_([A-Za-z0-9_-]{1,40})$/.exec(ctx.match);
+    if (productLink) { await renderProductDetail(ctx, prisma, productLink[1]!, 1); return; }
     const text = buildWelcomeText(brand);
 
     await ctx.reply(text, {
@@ -426,17 +471,17 @@ export function createTelegramBot(options?: {
   // 2. Categories & Catalog
   bot.callbackQuery("categories", async (ctx) => {
     await ctx.answerCallbackQuery();
-    if (!isPrivateChat(ctx)) return;
-    const categories = await listPublicCategories(prisma);
-    const kb = new InlineKeyboard();
-    for (const c of categories) {
-      const data = `cat:slug:${c.slug}:1`;
-      if (Buffer.byteLength(data, "utf8") <= 64) kb.text(`${c.name} (${c.productCount})`, data).row();
-    }
-    kb.text("📦 All Products", "cat:all:1").text("🏠 Menu", "menu:home");
-
-    await editOrReply(ctx, "🗂 <b>Product Categories</b>\nChoose a category:", kb);
+    await renderCatalogGroups(ctx, prisma, 1);
   });
+
+  bot.callbackQuery(/^browse:groups:(\d+)$/, async ctx => {
+    await ctx.answerCallbackQuery(); await renderCatalogGroups(ctx, prisma, Number(ctx.match[1]));
+  });
+  bot.callbackQuery(/^browse:g:([a-z0-9-]{1,24}):(\d+):(a|s):(l|h)$/, async ctx => {
+    await ctx.answerCallbackQuery();
+    await renderCatalogPage(ctx, prisma, { groupSlug: ctx.match[1], page: Number(ctx.match[2]), inStockOnly: ctx.match[3] === "s", sort: ctx.match[4] === "h" ? "price_desc" : "price_asc" });
+  });
+  bot.command("products", async ctx => { await renderCatalogGroups(ctx, prisma, 1); });
 
   bot.callbackQuery(/^cat:all:(\d+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();

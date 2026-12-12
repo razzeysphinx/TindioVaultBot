@@ -17,6 +17,8 @@ Web and Worker now run the [MVP automation and notification release](docs/produc
 
 ## Documentation
 
+- [Bot product groups and Telegram spaces](docs/production/BOT_PRODUCT_GROUPS_AND_TELEGRAM_SPACES_2026-12-12.md) — family browsing, optional updates/community links and owner channel setup.
+
 - [AGENTS.md](./AGENTS.md) — Engineering rules, safety invariants, and verification standards
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Architecture diagrams, state machines, security model, and profit formula
 - [STOCK_LARA_INTEGRATION.md](./STOCK_LARA_INTEGRATION.md) — Verified Stock Lara API contract, crash-risk disclosure, read-only probe guide, and GO/NO-GO checklist

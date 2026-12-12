@@ -32,3 +32,4 @@ export * from "./services/analytics.service.js";
 export * from "./security/p08-rate-limit.js";
 export * from "./security/p08-admin-session.js";
 export * from "./services/p08-operational-health.js";
+export * from "./services/catalog-groups.js";

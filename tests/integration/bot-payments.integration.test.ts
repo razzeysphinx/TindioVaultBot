@@ -81,6 +81,92 @@ describe("grammY Bot commands and Stars payment handlers", () => {
       entities: [{ offset: 0, length: text.split(" ")[0]!.length, type: "bot_command" }] } };
   }
 
+  function catalogCallback(data: string, id = 88001): Update {
+    return { update_id: 97001, callback_query: { id: "catalog-fixture", from: { id, is_bot: false, first_name: "Fixture" }, chat_instance: "catalog-fixture", data,
+      message: { message_id: 97001, date: 1, chat: { id, type: "private", first_name: "Fixture" }, text: "Catalog" } } };
+  }
+
+  it("opens Products as a two-column product-family grid and filters its variants without financial actions", async () => {
+    const previous = { ...process.env };
+    try {
+      Object.assign(process.env, { TINDIOVAULT_OWNER_PILOT: "false", TINDIOVAULT_HOSTED_TEST: "false", SUPPLIER_ADAPTER_MODE: "mock" }); resetEnvCache();
+      const category = await prisma.category.findFirstOrThrow();
+      const create = (sku: string, title: string, data: object = {}) => prisma.product.create({ data: { sku, supplierProductId: sku, slug: sku.toLowerCase(), title, shortDescription: "Fixture", description: "Fixture", supplierCostDecimal: 0.75, categoryId: category.id, supplierSource: "mock", deliveryMode: "INSTANT", resaleAuthorized: true, isActive: true, supplierStock: 4, sellingPriceXtr: 78, ...data } });
+      await create("BROWSE-CLAUDE-1", "API CLAUDE -10M Token- 1Day");
+      await create("BROWSE-CLAUDE-2", "API CLAUDE -100M Token- 3Day", { supplierStock: 0, sellingPriceXtr: 180 });
+      await create("BROWSE-CHATGPT", "ChatGPT Plus 1 Month");
+      await create("BROWSE-HIDDEN", "API CLAUDE Private", { resaleAuthorized: false });
+      await create("BROWSE-DELETED", "API CLAUDE Deleted", { supplierDeleted: true });
+      await create("BROWSE-INACTIVE", "API CLAUDE Inactive", { isActive: false });
+      await create("BROWSE-UNKNOWN", "API CLAUDE Unconfirmed", { deliveryMode: "UNKNOWN" });
+      await create("BROWSE-OTHER-SOURCE", "API CLAUDE Other Source", { supplierSource: "http" });
+      const { bot, calls } = createHarnessBot();
+      await bot.handleUpdate(supportCommand("/start", 88001));
+      const menu = calls.find(call => call.method === "sendMessage")!.payload.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data?: string }>> };
+      expect(menu.inline_keyboard.flat().find(button => button.text.includes("Products"))?.callback_data).toBe("browse:groups:1");
+      await bot.handleUpdate(catalogCallback("browse:groups:1"));
+      const grid = calls.filter(call => call.method === "editMessageText").at(-1)!.payload;
+      const rows = (grid.reply_markup as typeof menu).inline_keyboard;
+      expect(rows[0]).toHaveLength(2);
+      expect(rows.flat().find(button => button.text.includes("Claude"))?.text).toContain("(2)");
+      await bot.handleUpdate(catalogCallback("browse:g:claude:1:a:l"));
+      const listing = calls.filter(call => call.method === "editMessageText").at(-1)!.payload;
+      expect(String(listing.text)).toContain("Claude");
+      const buttons = (listing.reply_markup as typeof menu).inline_keyboard.flat();
+      expect(buttons.filter(button => button.callback_data?.startsWith("prod:"))).toHaveLength(2);
+      expect(buttons.some(button => button.text.includes("ChatGPT"))).toBe(false);
+      expect(buttons.some(button => button.text.includes("Out of stock"))).toBe(true);
+      await bot.handleUpdate(catalogCallback("browse:g:claude:1:s:h"));
+      const stocked = calls.filter(call => call.method === "editMessageText").at(-1)!.payload;
+      expect(((stocked.reply_markup as typeof menu).inline_keyboard.flat()).filter(button => button.callback_data?.startsWith("prod:"))).toHaveLength(1);
+      expect(calls.some(call => call.method === "sendInvoice")).toBe(false);
+      expect(await prisma.order.count()).toBe(0); expect(await prisma.paymentTransaction.count()).toBe(0); expect(await prisma.supplierOrderAttempt.count()).toBe(0);
+    } finally { process.env = previous; resetEnvCache(); }
+  });
+
+  it("preserves group, stock and price filters across pagination and renders unknown groups safely", async () => {
+    const category = await prisma.category.findFirstOrThrow();
+    for (let i = 0; i < 8; i++) await prisma.product.create({ data: { sku: `GROUP-PAGE-${i}`, supplierProductId: `GROUP-PAGE-${i}`, slug: `group-page-${i}`, title: `API Claude variant ${i}`, categoryId: category.id, shortDescription: "Fixture", description: "Fixture", supplierCostDecimal: 0.1, supplierStock: i === 0 ? 0 : 5, sellingPriceXtr: 10 + i, supplierSource: "mock", deliveryMode: "INSTANT", resaleAuthorized: true, isActive: true } });
+    const { bot, calls } = createHarnessBot();
+    await bot.handleUpdate(catalogCallback("browse:g:claude:1:s:h"));
+    const first = calls.filter(call => call.method === "editMessageText").at(-1)!.payload;
+    const buttons = (first.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data?: string }>> }).inline_keyboard.flat();
+    expect(buttons.find(button => button.text === "Next ›")?.callback_data).toBe("browse:g:claude:2:s:h");
+    expect(buttons.filter(button => button.callback_data?.startsWith("prod:"))[0]?.text).toContain("variant 7");
+    expect(buttons.filter(button => button.callback_data?.startsWith("prod:"))).toHaveLength(6);
+    expect(buttons.every(button => !button.callback_data || Buffer.byteLength(button.callback_data, "utf8") <= 64)).toBe(true);
+    await bot.handleUpdate(catalogCallback("browse:g:claude:2:s:h"));
+    const second = calls.filter(call => call.method === "editMessageText").at(-1)!.payload;
+    expect(String(second.text)).toContain("Page 2 of 2");
+    expect(JSON.stringify(second.reply_markup)).not.toContain("variant 0");
+    await bot.handleUpdate(catalogCallback("browse:g:unknown-family:1:a:l"));
+    expect(String(calls.filter(call => call.method === "editMessageText").at(-1)!.payload.text)).toContain("No products found");
+    expect(await prisma.order.count()).toBe(0);
+  });
+
+  it("opens channel product deep links as private details, never as an automatic purchase", async () => {
+    const product = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+    const { bot, calls } = createHarnessBot();
+    await bot.handleUpdate(supportCommand(`/start product_${product.id}`, 88001));
+    expect(String(calls.find(call => call.method === "sendMessage")?.payload.text)).toContain(product.title);
+    expect(calls.some(call => call.method === "sendInvoice")).toBe(false);
+    await prisma.product.update({ where: { id: product.id }, data: { resaleAuthorized: false } });
+    await bot.handleUpdate(supportCommand(`/start product_${product.id}`, 88001));
+    expect(String(calls.at(-1)?.payload.text)).toContain("unavailable");
+    expect(await prisma.order.count()).toBe(0);
+  });
+
+  it("shows only configured community links and preserves customer actions", async () => {
+    const previous = { ...process.env };
+    try {
+      Object.assign(process.env, { APP_UPDATES_URL: "https://t.me/TindioVaultFixture", APP_COMMUNITY_URL: "https://t.me/+fixtureInvite123" }); resetEnvCache();
+      const { bot, calls } = createHarnessBot(); await bot.handleUpdate(supportCommand("/start", 88001));
+      const markup = calls.find(call => call.method === "sendMessage")?.payload.reply_markup;
+      expect(JSON.stringify(markup)).toContain("https://t.me/TindioVaultFixture"); expect(JSON.stringify(markup)).toContain("https://t.me/+fixtureInvite123");
+      expect(JSON.stringify(markup)).toContain("support:menu");
+    } finally { process.env = previous; resetEnvCache(); }
+  });
+
   it("lets the private allowlisted operator read and reply to built-in tickets while public admin is disabled", async () => {
     const previous = { ...process.env };
     try {
@@ -191,7 +277,7 @@ describe("grammY Bot commands and Stars payment handlers", () => {
       expect(String(reply?.text)).not.toContain("https://store.example.invalid");
       const keyboard = reply?.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data?: string; web_app?: { url: string } }>> };
       expect(keyboard.inline_keyboard[0]?.[0]?.web_app?.url).toBe("https://store.example.invalid/miniapp");
-      expect(keyboard.inline_keyboard.flat().map(b => b.callback_data)).toEqual(expect.arrayContaining(["cat:all:1", "orders:1", "support:menu", "terms:view"]));
+      expect(keyboard.inline_keyboard.flat().map(b => b.callback_data)).toEqual(expect.arrayContaining(["browse:groups:1", "orders:1", "support:menu", "terms:view"]));
     } finally {
       if (prior === undefined) delete process.env.NEXT_PUBLIC_MINIAPP_URL;
       else process.env.NEXT_PUBLIC_MINIAPP_URL = prior;
