@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn, formatXtr } from "@/lib/utils";
 import { useMiniAppData } from "./use-miniapp-data";
+import { useOrderRefresh } from "./use-order-refresh";
 import { StoreNavigation, type MiniTab } from "./store-navigation";
 import { CatalogScreen } from "./catalog-screen";
 import { StoreHome } from "./store-home";
@@ -167,24 +168,24 @@ export function MiniAppShell() {
     }
   }
 
-  async function checkPayment(order: { id: string; orderNumber: string }) {
+  const confirmPayment = React.useCallback((current: { orderNumber: string; status: string; requiresManualReview?: boolean }) => {
+    const review = current.requiresManualReview || current.status === "UNCERTAIN" || current.status === "FAILED";
+    setPaymentNotice(review
+      ? `Payment recorded for ${current.orderNumber}; order under review.`
+      : `Payment verified for ${current.orderNumber}. Check your order for delivery updates.`);
+    setHeldOrder(null);
+    attempt.current = null;
+  }, []);
+
+  const checkPayment = React.useCallback(async (order: { id: string; orderNumber: string }, background = false, signal?: AbortSignal) => {
     if (checkLock.current) return;
     checkLock.current = true;
-    setCheckingPayment(true);
+    if (!background) setCheckingPayment(true);
     try {
-      const { order: current } = await apiFetch<{ order: OrderPaymentStatus }>(`/api/miniapp/orders/${encodeURIComponent(order.id)}/status`);
+      const { order: current } = await apiFetch<{ order: OrderPaymentStatus }>(`/api/miniapp/orders/${encodeURIComponent(order.id)}/status`, { signal });
+      if (signal?.aborted) return;
       if (current.paidAt) {
-        const heldReviewStatus =
-          Boolean(current.requiresManualReview) ||
-          current.status === "UNCERTAIN" ||
-          current.status === "FAILED";
-        setPaymentNotice(
-          heldReviewStatus
-            ? `Payment recorded for ${current.orderNumber}; order under review.`
-            : `Payment verified for ${current.orderNumber}. Check your order for delivery updates.`
-        );
-        setHeldOrder(null);
-        attempt.current = null;
+        confirmPayment(current);
       } else if (current.paymentPending) {
         setPaymentNotice(`Payment approval for ${current.orderNumber} is awaiting confirmation. Do not pay again. Check status or contact support.`);
         setHeldOrder(order);
@@ -196,15 +197,35 @@ export function MiniAppShell() {
         setPaymentNotice(`Payment for ${current.orderNumber} is not verified yet. Do not pay again. Check status or contact support.`);
         setHeldOrder(order);
       }
-      await loadAllData();
+      await loadAllData(background);
     } catch {
-      setPaymentNotice(`Unable to check ${order.orderNumber}. Do not pay again until the order status is confirmed.`);
-      setHeldOrder(order);
+      if (!background && !signal?.aborted) {
+        setPaymentNotice(`Unable to check ${order.orderNumber}. Do not pay again until the order status is confirmed.`);
+        setHeldOrder(order);
+      }
     } finally {
       checkLock.current = false;
-      setCheckingPayment(false);
+      if (!background) setCheckingPayment(false);
     }
-  }
+  }, [apiFetch, confirmPayment, loadAllData]);
+
+  // A manual list refresh can confirm payment even if the status read failed.
+  React.useEffect(() => {
+    if (!heldOrder) return;
+    const confirmed = orders.find(order => order.id === heldOrder.id && order.paidAt);
+    if (confirmed) { confirmPayment(confirmed); void refreshCore(); }
+  }, [orders, heldOrder, confirmPayment, refreshCore]);
+
+  const paymentToRefresh = heldOrder ?? (pendingCheckout?.paymentPending ? pendingCheckout : null);
+  const processingOrders = tab === "orders" ? orders.filter(order => Boolean(order.paidAt) &&
+    ["PAID_VERIFIED", "FULFILLMENT_QUEUED", "SUPPLIER_PROCESSING"].includes(order.status)).map(order => order.id).sort().join(",") : "";
+  const refreshScope = !loading && !busyAction
+    ? paymentToRefresh ? `payment:${paymentToRefresh.id}` : processingOrders ? `delivery:${processingOrders}` : null
+    : null;
+  useOrderRefresh(refreshScope, async signal => {
+    if (paymentToRefresh) await checkPayment(paymentToRefresh, true, signal);
+    else await refreshOrders(true, signal);
+  });
 
   async function handleCheckout(
     directItems?: Array<{ productId: string; quantity: number }>,

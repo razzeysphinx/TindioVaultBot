@@ -68,6 +68,7 @@ export interface MiniAppOrder {
   createdAt: string;
   paidAt: string | null;
   fulfilledAt: string | null;
+  requiresManualReview?: boolean;
   acceptedTermsVersion?: string | null;
   termsEvidenceRecorded?: boolean;
   items: Array<{

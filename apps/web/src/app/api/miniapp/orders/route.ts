@@ -11,6 +11,7 @@ export async function GET(req: NextRequest) {
     id: o.id, orderNumber: o.orderNumber, status: o.status, source: o.source,
     totalXtr: o.totalXtr, failureReason: null, createdAt: o.createdAt,
     paidAt: o.paidAt, fulfilledAt: o.fulfilledAt,
+    requiresManualReview: o.requiresManualReview,
     acceptedTermsVersion: o.acceptedTermsVersion ?? null,
     termsEvidenceRecorded: Boolean(o.termsAcceptanceId),
     items: o.items.map(i => ({ id: i.id, productTitleSnapshot: i.productTitleSnapshot,

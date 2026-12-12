@@ -6,7 +6,7 @@ After the preparation below, the owner approved and completed the [private one-s
 
 | Topic | Actual paid-pilot evidence | Remaining unverified behavior |
 |---|---|---|
-| Purchase and delivery | **LIVE_PILOT_VERIFIED:** one authorized SKU/unit purchased after verified payment; fulfilled delivery privately revealed to owner | Other products, manual delivery modes, product usability after redemption and broader customer/device coverage |
+| Purchase and delivery | **LIVE_PILOT_VERIFIED:** one authorized SKU/unit purchased after verified payment; fulfilled delivery privately revealed to owner. **OWNER_REPORTED_VERIFIED:** owner privately tried the delivered unit and confirmed it works | Other products, manual delivery modes, long-term product availability and broader customer/device coverage |
 | Cost and settlement | **LIVE_PILOT_VERIFIED:** realized supplier cost recorded as USD 0.75; customer charge 78 XTR | Independent net supplier wallet debit/fees and Stars payout/withdrawal; no ledger query performed |
 | Idempotency and recovery | **LIVE_PILOT_VERIFIED:** exactly one charge, attempt and permanent grant; existing mocked/disposable concurrency tests retained | This successful sale does not exercise real duplicate POST retention, ambiguous timeout, refund or crash recovery |
 | Restart catalog freshness | **LIVE_OBSERVED:** cold-cache 304 rejected, checkout blocked, later complete scheduled snapshot accepted (64 products) | Supplier conditional-response behavior and restart recovery delay; no acceptance of an unverified snapshot |

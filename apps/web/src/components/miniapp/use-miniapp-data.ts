@@ -12,19 +12,22 @@ function useRemoteList<T>(load: (signal: AbortSignal) => Promise<T[]>, enabled: 
   const [items, setItems] = React.useState<T[]>([]);
   const [status, setStatus] = React.useState<ResourceStatus>("idle");
   const request = React.useRef<AbortController | null>(null);
-  const refresh = React.useCallback(async () => {
+  const refresh = React.useCallback(async (background = false, signal?: AbortSignal) => {
+    if (signal?.aborted) return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setStatus("loading");
+    const cancel = () => controller.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (!background) setStatus("loading");
     try {
       const result = await load(controller.signal);
       if (controller.signal.aborted || request.current !== controller) return;
       setItems(result);
       setStatus("ready");
     } catch {
-      if (!controller.signal.aborted && request.current === controller) setStatus("error");
-    }
+      if (!background && !controller.signal.aborted && request.current === controller) setStatus("error");
+    } finally { signal?.removeEventListener("abort", cancel); }
   }, [load]);
   React.useEffect(() => {
     if (enabled) void refresh();
@@ -144,8 +147,8 @@ export function useMiniAppData(tab: MiniTab, profileOpen: boolean) {
 
   // Retain existing post-payment/refund refresh semantics, without blocking the whole UI.
   const refreshOrders = orders.refresh;
-  const loadAllData = React.useCallback(async () => {
-    await Promise.all([refreshCore(), refreshOrders()]);
+  const loadAllData = React.useCallback(async (background = false) => {
+    await Promise.all([refreshCore(), refreshOrders(background)]);
   }, [refreshCore, refreshOrders]);
 
   return { initData, loading, error, retryConnection, refreshError, refreshCore, apiFetch,
