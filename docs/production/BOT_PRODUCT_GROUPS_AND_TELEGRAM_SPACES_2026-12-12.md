@@ -1,5 +1,7 @@
 # Bot product groups and Telegram spaces — 2026-12-12
 
+Update on December 13: the owner created TindioVault Updates and its bot-menu link is [verified and connected](UPDATES_CHANNEL_CONNECTION_2026-12-13.md). The earlier unconfigured-channel evidence below remains historical; automatic public posting remains unimplemented/disabled.
+
 ## Requested behavior
 
 The owner requested the reference bot's category → product variant flow and asked how its bot, stock channel and activity/discussion group fit together. They confirmed no TindioVault channel/group has been created yet. This change prepares the bot navigation and optional community links; it does not create Telegram spaces or publish public messages.
