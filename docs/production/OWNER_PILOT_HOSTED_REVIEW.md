@@ -1,6 +1,6 @@
 # Owner pilot hosted activation review — 2026-12-11
 
-Current status (2026-12-12): **OWNER-APPROVED PRIVATE MOCK STAGING UPGRADE VERIFIED.** The owner subsequently approved the recoverable snapshot, migration 0006, Web/Worker rollout and retained-data/access checks. See [actual execution evidence](P08_HOSTED_STAGING_UPGRADE_2026-12-12.md). Live transactions remain disabled. The read-only review and staged patch descriptions below are historical records from before that approval; no migration or deployment was performed during the original review itself.
+Current status (2026-12-12): **OWNER-APPROVED PRIVATE STAGING UPGRADE VERIFIED.** The owner approved the recoverable snapshot, migration 0006, Web/Worker rollout and retained-data/access checks. See [actual upgrade evidence](P08_HOSTED_STAGING_UPGRADE_2026-12-12.md). A separate later approval enabled the [bounded owner-only pilot](OWNER_PILOT_ACTIVATION_2026-12-12.md), ending at 13:04:45 Asia/Shanghai; public sales remain closed and payment/delivery are not yet proved. The read-only review and staged patch descriptions below are historical records from before those approvals; no migration or deployment was performed during the original review itself.
 
 ## Concrete pending Railway patch
 

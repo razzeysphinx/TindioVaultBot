@@ -1,6 +1,6 @@
 # Owner-only live sale — prepared activation review
 
-**Prepared, not activated.** On 2026-12-12 the owner asked to proceed toward a working commercial sale. This review performs the authorized read-only checks and disposable rehearsal. It does not enable payments, supplier purchases or public access. The deployed application already implements the pilot; no application change or new payment gateway is needed for this Telegram Stars trial.
+**Subsequently approved and activated for the owner only.** See [actual activation, deadline and pending funding evidence](OWNER_PILOT_ACTIVATION_2026-12-12.md). The review below preserves the read-only checks, disposable rehearsal and exact proposed changes shown before the owner approved them. Public sales remain closed. No application change or new payment gateway was needed for this Telegram Stars trial.
 
 ## Actual fresh checks
 
@@ -77,6 +77,6 @@ The pilot permits one owner, one SKU and one unit, at most 78 XTR, within the sh
 
 ## Remaining decision
 
-**No missing API keys or new gateway integration blocked this preparation.** Current reads, pricing, production configuration validation and catalog rehearsal passed. The remaining immediate decision is explicit approval to apply the private supplier/pilot configuration and then enable the single real 78-XTR owner purchase. README's default-off activation rule and the approved pilot design require that separate exact-change approval; an earlier approval of the mock upgrade did not enable live transactions.
+**No missing API keys or new gateway integration blocked this preparation.** Reads, pricing, production configuration validation and catalog rehearsal passed. The owner subsequently gave explicit approval to apply this private supplier/pilot configuration and enable the single real 78-XTR owner purchase. Actual execution and the remaining Telegram Stars funding blocker are recorded in the activation evidence above. The earlier mock-upgrade approval alone did not enable live transactions.
 
 Real payment/provider debit/delivery behavior, settlement, live refund handling and physical-device execution remain unverified until their corresponding controlled operations. Provider guarantees beyond the documented contract, durable offsite operations/external alerts and public commercial launch remain separate scope; this preparation does not invent additional guarantees or authorize public sales.

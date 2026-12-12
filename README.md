@@ -7,6 +7,8 @@ TindioVault is an automated Telegram digital-product reseller platform under Tin
 > - `ENABLE_LIVE_SUPPLIER_PURCHASES="false"` & `SUPPLIER_ADAPTER_MODE="mock"` — No live upstream purchases occur until verified Stock Lara API documentation (`SUPPLIER_API_DOCS_VERIFIED="true"`) is configured.
 > - **Verified Resale Gate:** Synced products default to `resaleAuthorized=false` and `isActive=false` until explicitly approved in `/admin`.
 
+The owner separately approved a [single-sale private runtime pilot on 2026-12-12](docs/production/OWNER_PILOT_ACTIVATION_2026-12-12.md), expiring at 13:04:45 Asia/Shanghai. It allows only the existing owner, one Claude product and one unit at 78 Stars; public sales and admin access remain closed. Defaults/templates/CI remain live-off. The initial invoice was shown, but payment and delivery are still unverified while the owner resolves Telegram Stars top-up. This dated runtime exception is not a public-launch claim or a permanent activation instruction.
+
 ## Documentation
 
 - [AGENTS.md](./AGENTS.md) — Engineering rules, safety invariants, and verification standards

@@ -1,6 +1,10 @@
 # P05 Stock Lara supplier contract matrix
 
-## Current evidence — 2026-12-12
+## Latest runtime exception — 2026-12-12
+
+After the preparation below, the owner explicitly approved the [private one-sale activation](OWNER_PILOT_ACTIVATION_2026-12-12.md), ending at 13:04:45 Asia/Shanghai. A real hosted HTTP sync imported 65 products; only the selected Claude SKU was authorized/published at 78 XTR, with all 64 other real products inactive. The correct invoice was shown on the owner's device, but Stars funding failed before payment; the latest recorded state was `AWAITING_PAYMENT`, zero verified charges and zero supplier attempts. This does not prove supplier write/idempotency/debit/delivery guarantees. Defaults stay live-off, public sales remain closed and Telegram ledger reads remain disabled.
+
+## Preparation evidence — 2026-12-12, before activation
 
 The original supplier document contains credentials and remains outside this repository. **DOCUMENTED** describes its stated contract, **READ_ONLY_VERIFIED** means actual authenticated GET evidence, **LOCAL_REPLAY_VERIFIED** means the real implementation exercised against captured data in a disposable database, and **NOT_VERIFIED** means no real behavioral proof. These categories are distinct; a read or replay is not a real purchase guarantee. See the [prepared owner-pilot review](OWNER_PILOT_ACTIVATION_REVIEW_2026-12-12.md).
 
