@@ -28,6 +28,7 @@ const envSchema = z
     TINDIOVAULT_MOCK_STAGING: booleanString,
     TINDIOVAULT_HOSTED_TEST: booleanString,
     TINDIOVAULT_OWNER_PILOT: booleanString,
+    DISABLE_PUBLIC_ADMIN: booleanString,
     PILOT_OWNER_TELEGRAM_ID: z.string().default(""),
     PILOT_EXPIRES_AT: z.string().default(""),
     P08_TEST_ALLOW_MISSING_ORIGIN: booleanString,
@@ -101,6 +102,10 @@ const envSchema = z
     DEFAULT_LOW_SUPPLIER_BALANCE_USD: z.coerce.number().nonnegative().default(50.0)
   })
   .superRefine((env, ctx) => {
+    if (env.NODE_ENV === "production" && env.ENABLE_LIVE_PAYMENTS &&
+        !env.TINDIOVAULT_OWNER_PILOT && !env.TINDIOVAULT_HOSTED_TEST && !env.DISABLE_PUBLIC_ADMIN) {
+      ctx.addIssue({ code: "custom", path: ["DISABLE_PUBLIC_ADMIN"], message: "Public live payments require independent admin route protection" });
+    }
     if (env.TINDIOVAULT_OWNER_PILOT && (
       !/^[1-9][0-9]{0,15}$/.test(env.PILOT_OWNER_TELEGRAM_ID) ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(env.PILOT_EXPIRES_AT) ||
@@ -383,4 +388,8 @@ export function isHostedTester(telegramId: string, env: AppEnv = getEnv()): bool
 
 export function isPrivateStore(env: AppEnv = getEnv()): boolean {
   return env.TINDIOVAULT_HOSTED_TEST || env.TINDIOVAULT_OWNER_PILOT;
+}
+
+export function isAdminAccessDisabled(env: AppEnv = getEnv()): boolean {
+  return isPrivateStore(env) || env.DISABLE_PUBLIC_ADMIN;
 }

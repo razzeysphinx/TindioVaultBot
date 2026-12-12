@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 export function middleware(req: NextRequest) {
-  if (process.env.TINDIOVAULT_HOSTED_TEST !== "true" && process.env.TINDIOVAULT_OWNER_PILOT !== "true") {
+  const privateStore = process.env.TINDIOVAULT_HOSTED_TEST === "true" || process.env.TINDIOVAULT_OWNER_PILOT === "true";
+  if (!privateStore && process.env.DISABLE_PUBLIC_ADMIN !== "true") {
     return NextResponse.next();
   }
   const path = req.nextUrl.pathname;
@@ -20,7 +21,7 @@ export function middleware(req: NextRequest) {
     });
   }
   const response = NextResponse.next();
-  response.headers.set("X-Robots-Tag", "noindex, nofollow");
+  if (privateStore) response.headers.set("X-Robots-Tag", "noindex, nofollow");
   return response;
 }
 

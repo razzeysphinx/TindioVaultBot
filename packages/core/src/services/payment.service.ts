@@ -6,6 +6,7 @@ import { lockCheckoutCustomer, pendingCheckoutWhere } from "./checkout-safety.js
 import { requireCurrentAcceptance, TermsError } from "./terms.service.js";
 import { hasStock } from "./inventory-policy.js";
 import { ownerPilotHasGrant, ownerPilotOrderAllowed, reserveOwnerPilotSale } from "./owner-pilot.js";
+import { hasSupplierFunding } from "./supplier-funding.js";
 
 export interface PreCheckoutValidationInput {
   telegramId: string;
@@ -122,6 +123,11 @@ export async function validatePreCheckout(
         return queryId && order.preCheckoutQueryId === queryId && await ownerPilotHasGrant(tx, order.id)
           ? { ok: true, orderId: order.id }
           : { ok: false, reason: "Another payment is awaiting confirmation. Do not pay again." };
+      }
+      // Lock capacity before requireCurrentAcceptance takes its shared settings
+      // lock, avoiding concurrent SHARE -> UPDATE lock upgrades.
+      if (!await hasSupplierFunding(tx, order.id)) {
+        return { ok: false, reason: "The store cannot accept this payment right now. Please try later or contact support." };
       }
       try {
         const { revision, receipt } = await requireCurrentAcceptance(tx, order.userId);

@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { ADMIN_SESSION_COOKIE_NAME,getEnv,isPrivateStore,getRolePermissions,recordAuditLog,issueP08Session,verifyP08Password,P08_SESSION_TTL_SECONDS } from "@tindiovault/core";
+import { ADMIN_SESSION_COOKIE_NAME,getEnv,isAdminAccessDisabled,getRolePermissions,recordAuditLog,issueP08Session,verifyP08Password,P08_SESSION_TTL_SECONDS } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
 import { enforceRateLimit,jsonError,readBoundedJson,NO_STORE_HEADERS } from "@/lib/server-auth";
 import { checkP08AdminOrigin } from "@/lib/p08-admin-origin";
@@ -8,7 +8,7 @@ import { checkP08AdminOrigin } from "@/lib/p08-admin-origin";
 const loginSchema=z.object({email:z.string().trim().email().max(254),password:z.string().min(6).max(128)});
 export async function POST(req:NextRequest){
   const env=getEnv();
-  if(isPrivateStore(env))return jsonError(404,"NOT_FOUND","Not found");
+  if(isAdminAccessDisabled(env))return jsonError(404,"NOT_FOUND","Not found");
   if(!checkP08AdminOrigin(req))return jsonError(403,"CSRF_ORIGIN","Request origin not permitted");
   const globalLimit=await enforceRateLimit("admin:login:global",60,60_000); if(globalLimit)return globalLimit;
   const raw=await readBoundedJson(req,16*1024);if(!raw.ok)return raw.error;

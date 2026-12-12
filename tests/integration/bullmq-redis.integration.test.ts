@@ -130,6 +130,41 @@ describe.skipIf(!(pgReady && redisReady))(
       }
     });
 
+    it("serializes supplier funding across independent customer payment approvals", async () => {
+      const previous = { ...process.env }, fixtureName = `tindiovault_funding_${randomUUID().replaceAll("-", "")}`;
+      const fixtureUrl = `postgresql://postgres:postgres@127.0.0.1:5432/${fixtureName}?schema=public`;
+      await prisma.$executeRawUnsafe(`CREATE DATABASE "${fixtureName}"`);
+      const fixture = createPrismaClient(fixtureUrl), second = createPrismaClient(fixtureUrl);
+      try {
+        execFileSync(process.execPath, ["packages/db/node_modules/prisma/build/index.js", "migrate", "deploy", "--schema", "packages/db/prisma/schema.prisma"], {
+          env: { ...process.env, DATABASE_URL: fixtureUrl, DIRECT_URL: fixtureUrl }, stdio: "pipe", timeout: 20_000, windowsHide: true
+        });
+        Object.assign(process.env, { NODE_ENV: "test", TINDIOVAULT_OWNER_PILOT: "false", DISABLE_PUBLIC_ADMIN: "true", SUPPLIER_ADAPTER_MODE: "http", SUPPLIER_CONNECTION_CODE: "",
+          SUPPLIER_API_BASE_URL: "https://larastock.store/api/test-only", SUPPLIER_API_KEY: "synthetic-funding-key", SUPPLIER_CURRENCY: "USD", SUPPLIER_BALANCE_JSON_PATH: "balance",
+          SUPPLIER_API_DOCS_VERIFIED: "true", SUPPLIER_LIVE_CONTRACT_CONFIRMED: "true", SUPPLIER_CATALOG_COMPLETE_CONFIRMED: "true", ENABLE_LIVE_PAYMENTS: "true", ENABLE_LIVE_SUPPLIER_PURCHASES: "true" });
+        resetEnvCache(); await seedDatabase(fixture);
+        const category = await fixture.category.findFirstOrThrow(), users = await Promise.all(["990006101", "990006102"].map(telegramId => fixture.user.create({ data: { telegramId, username: `fund_${telegramId}` } })));
+        for (const user of users) await acceptFixtureTerms(fixture, user.id);
+        const product = await fixture.product.create({ data: { sku: "PUBLIC-FUND-PG", title: "Synthetic funding", slug: "public-fund-pg", shortDescription: "Synthetic", description: "Synthetic", categoryId: category.id,
+          supplierProductId: "public-fund-pg", supplierSource: "http", supplierCostDecimal: 0.75, supplierStock: 10, sellingPriceXtr: 78, deliveryMode: "INSTANT", resaleAuthorized: true, isActive: true } });
+        await fixture.businessSetting.update({ where: { id: "default" }, data: { livePaymentsEnabled: true, liveSupplierPurchasesEnabled: true, supplierFxToUsd: 1 } });
+        await fixture.supplierSyncLog.create({ data: { adapterMode: "http", status: "SUCCEEDED", supplierBalanceUsd: 1.25, startedAt: new Date(), finishedAt: new Date() } });
+        await fixture.workerHeartbeat.create({ data: { id: "worker-primary", service: "worker", metadataJson: { adapterMode: "http" } } });
+        const orders = await Promise.all(users.map(user => createCheckoutOrder(fixture, { userId: user.id, source: "MINIAPP", items: [{ productId: product.id, quantity: 1 }], expectedTotalXtr: 78 })));
+        const inputs = orders.map((order, index) => ({ telegramId: users[index]!.telegramId, invoicePayload: order.invoicePayload, totalAmountXtr: 78, currency: "XTR", preCheckoutQueryId: `public-fund-query-${index}` }));
+        const results = await Promise.all([validatePreCheckout(fixture, inputs[0]!), validatePreCheckout(second, inputs[1]!)]);
+        expect(results.filter(result => result.ok)).toHaveLength(1);
+        const winner = results.findIndex(result => result.ok);
+        expect((await validatePreCheckout(second, inputs[winner]!)).ok).toBe(true);
+        expect((await validatePreCheckout(fixture, inputs[1 - winner]!)).ok).toBe(false);
+        expect(await fixture.order.count({ where: { preCheckoutApprovedAt: { not: null } } })).toBe(1);
+        expect(await fixture.paymentTransaction.count()).toBe(0); expect(await fixture.supplierOrderAttempt.count()).toBe(0);
+      } finally {
+        process.env = previous; resetEnvCache(); await second.$disconnect(); await fixture.$disconnect();
+        await prisma.$executeRawUnsafe(`DROP DATABASE "${fixtureName}"`);
+      }
+    });
+
     it("owner pilot admits one durable sale across independent PostgreSQL clients and configuration resets", async () => {
       const previous = { ...process.env };
       const fixtureName = `tindiovault_owner_pilot_${randomUUID().replaceAll("-", "")}`;

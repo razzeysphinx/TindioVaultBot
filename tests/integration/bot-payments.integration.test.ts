@@ -3,6 +3,7 @@ import type { Update } from "grammy/types";
 import { createTelegramBot } from "@tindiovault/bot";
 import {
   createCheckoutOrder,
+  createSupportTicket,
   getCurrentTermsState,
   publishTerms,
   resetEnvCache,
@@ -72,6 +73,50 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     });
     return { bot, calls };
   }
+
+  function supportCommand(text: string, userId: number, group = false): Update {
+    return { update_id: 96001, message: { message_id: 96001, date: Math.floor(Date.now() / 1000),
+      chat: group ? { id: -96001, type: "group", title: "Synthetic group" } : { id: userId, type: "private", first_name: "Synthetic" },
+      from: { id: userId, is_bot: false, first_name: "Synthetic" }, text,
+      entities: [{ offset: 0, length: text.split(" ")[0]!.length, type: "bot_command" }] } };
+  }
+
+  it("lets the private allowlisted operator read and reply to built-in tickets while public admin is disabled", async () => {
+    const previous = { ...process.env };
+    try {
+      Object.assign(process.env, { ADMIN_TELEGRAM_CHAT_IDS: "88001", DISABLE_PUBLIC_ADMIN: "true" }); resetEnvCache();
+      const user = await upsertTelegramUser(prisma, { telegramId: "88002", username: "ticket_fixture" });
+      const ticket = await createSupportTicket(prisma, { userId: user.id, category: "GENERAL", subject: "Synthetic support", message: "Help with this synthetic fixture" });
+      const { bot, calls } = createHarnessBot();
+      await bot.handleUpdate(supportCommand("/tickets", 88001));
+      expect(String(calls[0]?.payload.text)).toContain(ticket.ticketNumber);
+      expect(calls[0]?.payload.protect_content).toBe(true);
+      await bot.handleUpdate(supportCommand(`/ticket ${ticket.ticketNumber}`, 88001));
+      expect(String(calls[1]?.payload.text)).toContain("Help with this synthetic fixture");
+      await bot.handleUpdate(supportCommand(`/ticketreply ${ticket.ticketNumber} We are checking your order.`, 88001));
+      const updated = await prisma.supportTicket.findUniqueOrThrow({ where: { id: ticket.id }, include: { messages: true } });
+      expect(updated.status).toBe("IN_PROGRESS"); expect(updated.messages).toHaveLength(2);
+      expect(updated.messages.find(message => message.senderType === "ADMIN")?.body).toBe("We are checking your order.");
+      const notice = calls.find(call => String(call.payload.chat_id) === "88002");
+      expect(notice?.payload.protect_content).toBe(true);
+      expect(String(notice?.payload.text)).toContain("We are checking your order.");
+      await bot.handleUpdate(supportCommand(`/ticketclose ${ticket.ticketNumber}`, 88001));
+      expect((await prisma.supportTicket.findUniqueOrThrow({ where: { id: ticket.id } })).status).toBe("RESOLVED");
+    } finally { process.env = previous; resetEnvCache(); }
+  });
+
+  it("rejects customer and group attempts to use operator support commands", async () => {
+    const previous = { ...process.env };
+    try {
+      Object.assign(process.env, { ADMIN_TELEGRAM_CHAT_IDS: "88001", DISABLE_PUBLIC_ADMIN: "true" }); resetEnvCache();
+      const { bot, calls } = createHarnessBot();
+      await bot.handleUpdate(supportCommand("/tickets", 88002));
+      await bot.handleUpdate(supportCommand("/ticketreply SUP-ABCDEF unauthorized", 88001, true));
+      expect(calls).toHaveLength(2);
+      expect(calls.every(call => call.payload.text === "Not authorized.")).toBe(true);
+      expect(await prisma.ticketMessage.count({ where: { senderType: "ADMIN" } })).toBe(0);
+    } finally { process.env = previous; resetEnvCache(); }
+  });
 
   it("handles /start and /paysupport commands cleanly", async () => {
     const { bot, calls } = createHarnessBot();

@@ -25,6 +25,7 @@ import {
 } from "@tindiovault/core";
 import { getPrisma, type PrismaClient, type TicketCategory } from "@tindiovault/db";
 import { dispatchOrderFulfillment } from "@tindiovault/worker";
+import { registerSupportOperatorCommands } from "./support-operator.js";
 
 type PendingInputMode =
   | { kind: "search" }
@@ -350,6 +351,7 @@ export function createTelegramBot(options?: {
   });
 
   // Admin-only commands (private chat + allowlisted Telegram admin IDs)
+  registerSupportOperatorCommands(bot, prisma);
   bot.command("sync", async (ctx) => {
     if (!isPrivateChat(ctx) || !getAdminChatIds(env).includes(String(ctx.from?.id ?? ""))) {
       await ctx.reply("Not authorized.");

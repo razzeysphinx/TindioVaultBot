@@ -1,5 +1,5 @@
 import { notFound, redirect } from "next/navigation";
-import { isPrivateStore, getRolePermissions } from "@tindiovault/core";
+import { isAdminAccessDisabled, getRolePermissions } from "@tindiovault/core";
 import { getPrisma } from "@tindiovault/db";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { getAdminSessionFromRequest } from "@/lib/server-auth";
@@ -7,7 +7,7 @@ import { getAdminSessionFromRequest } from "@/lib/server-auth";
 export const dynamic = "force-dynamic";
 
 export default async function AdminPage() {
-  if (isPrivateStore()) notFound();
+  if (isAdminAccessDisabled()) notFound();
   const session = await getAdminSessionFromRequest();
   if (!session) redirect("/admin/login");
 
