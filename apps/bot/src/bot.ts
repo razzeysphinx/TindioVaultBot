@@ -171,19 +171,14 @@ async function renderCatalogPage(
     pageSize: 6
   });
   const kb = new InlineKeyboard();
-  const entries: string[] = [];
-  res.items.forEach((item, index) => {
-    const number = index + 1;
-    const delivery = item.deliveryMode === "MANUAL" ? "Manual" : item.deliveryMode === "INSTANT" ? "Instant" : "Unconfirmed";
+  for (const item of res.items) {
+    const deliveryIcon = item.deliveryMode === "MANUAL" ? "🤝" : item.deliveryMode === "INSTANT" ? "⚡" : "•";
     const stock = !item.inStock ? "Out of stock" : item.stockUnlimited ? "Unlimited" : `${item.stock} left`;
     const titleChars = Array.from(item.title);
-    const title = titleChars.length > 160 ? titleChars.slice(0, 159).join("") + "…" : item.title;
-    entries.push(`<b>${number}. ${escapeHtml(title)}</b>\n⭐ ${item.sellingPriceXtr} · ${stock} · ${delivery}`);
-    // Each numbered button still carries the immutable product ID, not a
-    // position that could resolve to a different product after a refresh.
-    kb.text(String(number), `prod:${item.id}:1`);
-  });
-  if (res.items.length) kb.row();
+    const titleLimit = options.groupSlug ? 48 : 32;
+    const title = titleChars.length > titleLimit ? titleChars.slice(0, titleLimit - 1).join("") + "…" : item.title;
+    kb.text(`${deliveryIcon} ${title} · ⭐${item.sellingPriceXtr} · ${stock}`, `prod:${item.id}:1`).row();
+  }
   const navPrefix = options.categorySlug ? `cat:slug:${options.categorySlug}` : "cat:all";
   const pageCallback = (n: number) => {
     if (options.groupSlug) return groupPageCallback(options.groupSlug, n, options.inStockOnly, options.sort);
@@ -211,9 +206,7 @@ async function renderCatalogPage(
   const paginationUnavailable = res.page < res.totalPages && !next;
   const body = [heading, "", res.items.length === 0
     ? "No products found. Try a different search or browse all products."
-    : `${res.total} products · Page ${res.page} of ${res.totalPages}`,
-    ...entries,
-    res.items.length ? "Choose a product using its number below." : "",
+    : `${res.total} products · Page ${res.page} of ${res.totalPages}\n⚡ Instant · 🤝 Manual\nSelect a product for details.`,
     paginationUnavailable ? "Refine your search or use Open Store from the main menu (when available) to see more." : ""
   ].filter(Boolean).join("\n\n");
   await editOrReply(ctx, body, kb);

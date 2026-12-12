@@ -53,8 +53,10 @@ export async function drainNotificationIntents(db: PrismaClient = getPrisma(), e
     for (const recipient of new Set(recipients)) {
       await enqueue({ intentId: row.id, recipient, kind }, `notification_${hash(row.id + ":" + recipient)}`); count++;
     }
-    await db.auditLog.upsert({ where: { id: `nack_${row.id}` }, update: {}, create: { id: `nack_${row.id}`, actorType: "SYSTEM", actorId: "notification-outbox",
-      action: "NOTIFICATION_INTENT_QUEUED", targetType: "NotificationIntent", targetId: row.id, detailsRedacted: { kind } } });
+    // Native INSERT ON CONFLICT makes concurrent drain acknowledgements atomic.
+    // An empty-update Prisma upsert may instead race its read/create steps.
+    await db.auditLog.createMany({ skipDuplicates: true, data: [{ id: `nack_${row.id}`, actorType: "SYSTEM", actorId: "notification-outbox",
+      action: "NOTIFICATION_INTENT_QUEUED", targetType: "NotificationIntent", targetId: row.id, detailsRedacted: { kind } }] });
   }
   return count;
 }

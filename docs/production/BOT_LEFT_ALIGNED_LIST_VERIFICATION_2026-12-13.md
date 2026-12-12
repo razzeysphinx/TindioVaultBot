@@ -1,5 +1,7 @@
 # Bot left-aligned product list — 2026-12-13
 
+**Superseded:** the owner requested [restoring directly clickable product buttons](BOT_CLICKABLE_BUTTONS_RESTORATION_2026-12-13.md). The numbered-layout deployment and measurements below are historical records.
+
 The owner approved implementing the numbered-list preview: product names, retail Stars prices and stock appear in a left-aligned Telegram message; numbered selection buttons and navigation controls keep Telegram's native centered labels.
 
 ## Change and safeguards

@@ -17,7 +17,7 @@ The [base MVP automation and notification release](docs/production/MVP_AUTOMATIO
 
 The [bot category release](docs/production/BOT_PRODUCT_GROUPS_AND_TELEGRAM_SPACES_2026-12-12.md) at `973122d` added two-column product-family browsing, variant lists and stock/price filters, with 278 tests and four CI jobs passing. Updates/community links are optional and hidden until configured; no public channel publisher is enabled.
 
-Web now runs the approved [left-aligned numbered product list](docs/production/BOT_LEFT_ALIGNED_LIST_VERIFICATION_2026-12-13.md) at `cc75c9e`; Worker remains at `6138ae3`. Product names/prices/stock appear in the message, with centered numbered selection and navigation buttons. All 280 tests and four implementation CI jobs passed; sales remain enabled. Send `/start` → Products → a category to see the current layout.
+The [numbered product list](docs/production/BOT_LEFT_ALIGNED_LIST_VERIFICATION_2026-12-13.md) at `cc75c9e` was deployed and passed 280 tests/four CI jobs, then superseded at the owner's request. **Directly clickable product buttons are restored**, with Web pinned to `973122d` and Worker retained at `6138ae3`. [Restoration evidence](docs/production/BOT_CLICKABLE_BUTTONS_RESTORATION_2026-12-13.md) records the preserved channel link, live sales and validation results. Send `/start` → Products → a category for the current layout.
 
 The bot's Stock Updates button is now connected to [TindioVault Updates](https://t.me/TindioVaultUpdates). [Channel verification](docs/production/UPDATES_CHANNEL_CONNECTION_2026-12-13.md) confirmed the owner's channel and the existing bot's administrator/posting rights. Send `/start` to refresh the menu. Automatic channel posts are not enabled yet.
 
