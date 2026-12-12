@@ -24,7 +24,11 @@ Three new Node tests passed with zero skips against native PostgreSQL 16. The da
 
 Marker: `P08_DISPOSABLE_UPGRADE_OK rollback=pass retainedRows=pass guards=pass historyRecovery=pass triggers=pass cascade=pass`.
 
-Local verification also passed `pnpm lint`, `pnpm typecheck`, all 110 Vitest tests (including real PostgreSQL/Redis), the 13 existing backup guard tests, and the production build. The new drill is required in the existing `postgres-redis-worker` CI job with `P08_MIGRATION_DRILL_DISPOSABLE=true`; its database test must not be skipped in CI. Baseline automated coverage remains 206 tests; the new total is 209 when the 83 browser cases and all existing operational tests complete in CI. Final CI evidence is recorded separately after the push; this local evidence does not assert a future CI result.
+Local verification also passed `pnpm lint`, `pnpm typecheck`, all 110 Vitest tests (including real PostgreSQL/Redis), the 13 existing backup guard tests, and the production build. After the session resumed without the prior local PostgreSQL listener, the final migration drill was rerun on a newly initialized localhost-only PostgreSQL 16.16 cluster on port 15435: **3/3 passed, zero skips**, in 8.9 seconds. That cluster was stopped afterward; no existing local fixture or hosted database was altered.
+
+Implementation commit `1aee2a0b29036d6e353d7bc6b99d7e0bcf53bf0f` passed all four jobs in [CI run 48919673207](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/48919673207): `verify`, `postgres-redis-worker`, `dependency-audit`, and `staging-container-smoke`. Exact automated total: **209 = 88 ordinary/embedded Vitest + 22 real PostgreSQL/Redis + 83 Playwright + 13 existing operational guards + 3 migration tests**. All prior 206 tests remain. The new migration test had zero skips and is required in the existing integration job with `P08_MIGRATION_DRILL_DISPOSABLE=true`.
+
+CI emitted `P08_DISPOSABLE_UPGRADE_OK`, `P08_ENCRYPTED_BACKUP_RESTORE_DRILL_OK`, `P08_AGE_V14_PQ_RESTORE_OK`, `P08_AGE_V14_CLASSIC_COMPAT_OK`, `P08_AGE_V14_LEGACY_ARCHIVE_RESTORE_OK` and `WORKER_INIT_FILE_OK`. Thus the unchanged encrypted recovery drills and Worker initializer inclusion also passed. These are disposable CI results; no hosted backup, migration, deployment or live sale is claimed.
 
 ## Proposed hosted sequence — separate approval required
 
