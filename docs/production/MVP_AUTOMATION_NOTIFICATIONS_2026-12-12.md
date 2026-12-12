@@ -18,9 +18,26 @@ No schema change, hosted migration, credential change, webhook change, financial
 
 All 236 existing tests are retained. New coverage includes viewport-specific popups, keyboard/swipe dismissal, stable layout/focus/scroll, success expiry, persistent errors, retained payment recovery, durable support intents, transport failure/redaction, recipient scope, sync failure visibility, private operational commands and real PostgreSQL/Redis retry/concurrent-dispatch behavior.
 
-Local total: **255 passed, zero skipped**, preserving the previous 236 tests and adding 19 regressions. Vitest **145/145** passed (121 ordinary/embedded and 24 real PostgreSQL/Redis); Playwright **94/94** passed in 4.6 minutes; backup safety **13/13**, transactional disposable migration regressions **3/3**. Lint/typecheck, the complete production build and the Railway configuration guard passed; dependency audit reported no known vulnerabilities. CI and deployed evidence will be recorded after execution.
+Local total: **255 passed, zero skipped**, preserving the previous 236 tests and adding 19 regressions. Vitest **145/145** passed (121 ordinary/embedded and 24 real PostgreSQL/Redis); Playwright **94/94** passed in 4.6 minutes; backup safety **13/13**, transactional disposable migration regressions **3/3**. Lint/typecheck, the complete production build and the Railway configuration guard passed; dependency audit reported no known vulnerabilities.
+
+Source commit: `6138ae3fcb36d0d5dbf669ff72281eaa2fafa393`. All four jobs passed in [source CI run 48969639274](https://github.com/razzeysphinx/TindioVaultBot/actions/runs/48969639274): `verify`, `postgres-redis-worker`, `dependency-audit`, `staging-container-smoke`. CI independently ran 121 ordinary/embedded tests, 24 real PostgreSQL/Redis tests, 94 browser tests, 13 backup guards and three disposable migration regressions. Container evidence includes `WORKER_INIT_FILE_OK`, `WEB_STATIC_SCAN_OK`, `P06_CONTAINER_SMOKE_OK` and `P07_HOSTED_ACCESS_SMOKE_OK`. No hosted database migration was performed.
 
 The focused browser run caught header controls covered by a floating payment notice. Existing refresh regressions now dismiss that notice before using Refresh, retaining their original payment/hold assertions. No test or assertion was removed. The first real Redis regression also distinguished its own notification from unrelated scheduled fixture alerts; the corrected complete Redis suite passed 24/24.
+
+## Deployed verification
+
+Both services successfully deployed the exact CI-passed source commit, with no pending operation remaining:
+
+- Web: `0d28f23d-b926-4f03-8d72-3c7601326e24`.
+- Worker: `17dcd573-483e-4e2f-892c-a397ec492a89`.
+
+Runtime verification at **19:46:54 Asia/Shanghai** confirmed that source on both services, 63 published real products over two API pages (57 in stock at that moment), fresh successful HTTP sync and Worker heartbeat, private support configuration and the Worker init file. Public storefront access succeeded; unsigned/invalid Mini App authentication was rejected; Internet admin routes returned 404; incoming HTTP supplier webhooks remained disabled. A scan of 61 deployed static files found zero matches for actual configured private secrets. Environment and database payment/purchase gates remained false; Telegram ledger reads remained false. The one verified payment, one supplier attempt and one permanent pilot grant were preserved, with the original paid order still fulfilled.
+
+Production-bundle browser checks at **19:46:57** exercised popups at **390, 768 and 1280px**, each in light and dark themes. All six combinations measured zero heading movement and zero horizontal overflow, with 44px close targets and working dismissal. Text/background contrast measured **5.72:1 light / 7.75:1 dark**. These checks intercepted a synthetic support error locally and performed zero hosted API writes; they are headless viewport checks, not claims of physical-phone testing.
+
+The authorized owner-only support self-test created one clearly labelled non-payment ticket, saved a reply and resolved that ticket. At **19:48:59**, durable Worker receipts confirmed positive Telegram acknowledgements for the new-ticket operator notification, customer reply and separate non-payment operator alert. The resolved reply was also visible through the authenticated Mini App support API. Private operational health was healthy and the notification queue had zero failed jobs. The initial acknowledgement verifier used an incorrect query placeholder; correcting it and reusing the same ticket confirmed the existing receipts without another ticket, reply, purchase or payment. Telegram acceptance is verified; delivery display/read status on the owner's physical device is not assumed.
+
+PostgreSQL and Redis retained their prior successful deployments (`249dcfdc-1334-4cb3-9979-578355aa9277` and `5399c30a-8683-45cf-87ed-043b3ff99dce`). Credentials, Telegram webhook configuration, schema, terms and financial history were preserved. Only the two application services were redeployed. Subsequent documentation commits do not redeploy them because both services are pinned to the source SHA above.
 
 ## Operating limits
 
@@ -28,4 +45,4 @@ Routine catalog polling, stock/pricing checks, payment verification, fulfillment
 
 Notification transport is at least once: an interruption after Telegram accepts a message but before its receipt commits can produce a duplicate message. It cannot create another financial transaction. Exhausted jobs remain available for operator review. An in-process monitor cannot alert through a total Worker/Redis/database outage; an independent availability monitor is not established by this change.
 
-No new live payment, purchase, refund or withdrawal is authorized by this verification. The original owner-paid Claude order and privately confirmed usable delivery remain the only real purchase proof; they do not verify every catalog product, Stars settlement/withdrawal, or physical-device popup behavior. Supplier funding confirmation and fresh balance/readiness checks are still required before opening payments.
+No new live payment, purchase, refund or withdrawal is authorized by this verification. The original owner-paid Claude order and privately confirmed usable delivery remain the only real purchase proof; they do not verify every catalog product, Stars settlement/withdrawal, or physical-device popup behavior. Owner-controlled payout/account configuration is not independently verified. Supplier funding confirmation and fresh balance/readiness checks are still required before opening payments; neither catalog stock nor an automatic balance sync activates checkout.
