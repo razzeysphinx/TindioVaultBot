@@ -114,8 +114,9 @@ describe("grammY Bot commands and Stars payment handlers", () => {
       expect(String(listing.text)).toContain("Claude");
       const buttons = (listing.reply_markup as typeof menu).inline_keyboard.flat();
       expect(buttons.filter(button => button.callback_data?.startsWith("prod:"))).toHaveLength(2);
-      expect(buttons.some(button => button.text.includes("ChatGPT"))).toBe(false);
-      expect(buttons.some(button => button.text.includes("Out of stock"))).toBe(true);
+      expect(String(listing.text)).not.toContain("ChatGPT");
+      expect(String(listing.text)).toContain("Out of stock");
+      expect(buttons.filter(button => button.callback_data?.startsWith("prod:")).map(button => button.text)).toEqual(["1", "2"]);
       await bot.handleUpdate(catalogCallback("browse:g:claude:1:s:h"));
       const stocked = calls.filter(call => call.method === "editMessageText").at(-1)!.payload;
       expect(((stocked.reply_markup as typeof menu).inline_keyboard.flat()).filter(button => button.callback_data?.startsWith("prod:"))).toHaveLength(1);
@@ -132,15 +133,60 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     const first = calls.filter(call => call.method === "editMessageText").at(-1)!.payload;
     const buttons = (first.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data?: string }>> }).inline_keyboard.flat();
     expect(buttons.find(button => button.text === "Next ›")?.callback_data).toBe("browse:g:claude:2:s:h");
-    expect(buttons.filter(button => button.callback_data?.startsWith("prod:"))[0]?.text).toContain("variant 7");
+    expect(String(first.text)).toContain("1. API Claude variant 7");
+    expect(buttons.filter(button => button.callback_data?.startsWith("prod:"))[0]?.text).toBe("1");
+    const highest = await prisma.product.findUniqueOrThrow({ where: { sku: "GROUP-PAGE-7" } });
+    expect(buttons.filter(button => button.callback_data?.startsWith("prod:"))[0]?.callback_data).toBe(`prod:${highest.id}:1`);
     expect(buttons.filter(button => button.callback_data?.startsWith("prod:"))).toHaveLength(6);
     expect(buttons.every(button => !button.callback_data || Buffer.byteLength(button.callback_data, "utf8") <= 64)).toBe(true);
     await bot.handleUpdate(catalogCallback("browse:g:claude:2:s:h"));
     const second = calls.filter(call => call.method === "editMessageText").at(-1)!.payload;
     expect(String(second.text)).toContain("Page 2 of 2");
-    expect(JSON.stringify(second.reply_markup)).not.toContain("variant 0");
+    expect(String(second.text)).not.toContain("variant 0");
     await bot.handleUpdate(catalogCallback("browse:g:unknown-family:1:a:l"));
     expect(String(calls.filter(call => call.method === "editMessageText").at(-1)!.payload.text)).toContain("No products found");
+    expect(await prisma.order.count()).toBe(0);
+  });
+
+  it("renders left-aligned product details with numbered selection buttons and centered navigation", async () => {
+    const base = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+    const name = 'API Claude <Premium> & "Private" 10M Token 1Day';
+    const product = await prisma.product.create({ data: { sku: "LIST-CLAUDE", supplierProductId: "LIST-CLAUDE", slug: "list-claude", title: name, categoryId: base.categoryId, shortDescription: "Fixture", description: "Fixture", supplierCostDecimal: 0.75, supplierStock: 13, sellingPriceXtr: 78, supplierSource: "mock", deliveryMode: "INSTANT", resaleAuthorized: true, isActive: true } });
+    const { bot, calls } = createHarnessBot();
+    await bot.handleUpdate(catalogCallback("browse:g:claude:1:a:l"));
+    const listing = calls.filter(call => call.method === "editMessageText").at(-1)!.payload;
+    expect(String(listing.text)).toContain('1. API Claude &lt;Premium&gt; &amp; &quot;Private&quot; 10M Token 1Day');
+    expect(String(listing.text)).toContain("⭐ 78 · 13 left · Instant");
+    expect(String(listing.text)).toContain("Choose a product using its number below.");
+    expect(String(listing.text)).not.toMatch(/<table|text-align|&nbsp;/);
+    const rows = (listing.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data?: string }>> }).inline_keyboard;
+    expect(rows[0]).toEqual([{ text: "1", callback_data: `prod:${product.id}:1` }]);
+    expect(rows.flat().some(button => button.text === "🔍 Search")).toBe(true);
+    expect(rows.flat().some(button => button.text === "🗂 Categories")).toBe(true);
+    expect(rows.flat().some(button => button.text === "🏠 Main Menu")).toBe(true);
+    await bot.handleUpdate(catalogCallback(rows[0]![0]!.callback_data!));
+    expect(String(calls.filter(call => call.method === "editMessageText").at(-1)!.payload.text)).toContain("&lt;Premium&gt;");
+    expect(calls.some(call => call.method === "sendInvoice")).toBe(false);
+    expect(await prisma.order.count()).toBe(0);
+  });
+
+  it("bounds long Unicode lists, preserves stock/delivery labels and emits no selection for empty results", async () => {
+    const base = await prisma.product.findUniqueOrThrow({ where: { sku: "TV-DEV-JETBRAINS-1M" } });
+    for (let i = 0; i < 6; i++) await prisma.product.create({ data: { sku: `LIST-LONG-${i}`, supplierProductId: `LIST-LONG-${i}`, slug: `list-long-${i}`, title: `Claude ${"🚀<&".repeat(250)} ${i}`, categoryId: base.categoryId, shortDescription: "Fixture", description: "Fixture", supplierCostDecimal: 0.75, supplierStock: 0, supplierStockUnlimited: i === 0, sellingPriceXtr: 78 + i, supplierSource: "mock", deliveryMode: i === 0 ? "MANUAL" : "INSTANT", resaleAuthorized: true, isActive: true } });
+    const { bot, calls } = createHarnessBot();
+    await bot.handleUpdate(catalogCallback("browse:g:claude:1:a:l"));
+    const message = calls.filter(call => call.method === "editMessageText").at(-1)!.payload;
+    const text = String(message.text);
+    const plain = text.replace(/<\/?b>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    expect(plain.length).toBeLessThanOrEqual(4096);
+    expect(text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(text).toContain("Unlimited · Manual"); expect(text).toContain("Out of stock · Instant");
+    const rows = (message.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data?: string }>> }).inline_keyboard;
+    expect(rows[0]?.map(button => button.text)).toEqual(["1", "2", "3", "4", "5", "6"]);
+    await bot.handleUpdate(catalogCallback("browse:g:unknown-family:1:a:l"));
+    const empty = calls.filter(call => call.method === "editMessageText").at(-1)!.payload;
+    expect(String(empty.text)).toContain("No products found");
+    expect(JSON.stringify(empty.reply_markup)).not.toContain('"prod:');
     expect(await prisma.order.count()).toBe(0);
   });
 

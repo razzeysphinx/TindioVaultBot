@@ -20,6 +20,7 @@ The [bot category update](docs/production/BOT_PRODUCT_GROUPS_AND_TELEGRAM_SPACES
 ## Documentation
 
 - [Bot product groups and Telegram spaces](docs/production/BOT_PRODUCT_GROUPS_AND_TELEGRAM_SPACES_2026-12-12.md) — family browsing, optional updates/community links and owner channel setup.
+- [Bot left-aligned product list](docs/production/BOT_LEFT_ALIGNED_LIST_VERIFICATION_2026-12-13.md) — approved numbered message layout with centered selection/navigation controls and verification evidence.
 
 - [AGENTS.md](./AGENTS.md) — Engineering rules, safety invariants, and verification standards
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Architecture diagrams, state machines, security model, and profit formula
