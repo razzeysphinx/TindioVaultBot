@@ -1,6 +1,6 @@
 # P08 retained-data migration execution review
 
-Prepared 2026-12-12. **Disposable PostgreSQL verification only; hosted execution is not authorized or completed.** This is the procedure for the pending `0006_admin_reliability` in the existing private mock staging database. It does not enable the owner sale pilot.
+Prepared 2026-12-12; subsequently **approved and executed on private mock staging**. See [actual hosted execution evidence](P08_HOSTED_STAGING_UPGRADE_2026-12-12.md). The procedure below preserves the original review and its disposable verification. Hosted history now contains six verified migrations. Owner sale pilot activation remains disabled.
 
 ## Exact source and scope
 
@@ -30,7 +30,7 @@ Implementation commit `1aee2a0b29036d6e353d7bc6b99d7e0bcf53bf0f` passed all four
 
 CI emitted `P08_DISPOSABLE_UPGRADE_OK`, `P08_ENCRYPTED_BACKUP_RESTORE_DRILL_OK`, `P08_AGE_V14_PQ_RESTORE_OK`, `P08_AGE_V14_CLASSIC_COMPAT_OK`, `P08_AGE_V14_LEGACY_ARCHIVE_RESTORE_OK` and `WORKER_INIT_FILE_OK`. Thus the unchanged encrypted recovery drills and Worker initializer inclusion also passed. These are disposable CI results; no hosted backup, migration, deployment or live sale is claimed.
 
-## Proposed hosted sequence — separate approval required
+## Reviewed hosted sequence — subsequently approved and executed
 
 Target only the Postgres service and retained `tindiovault_staging` database in the project identified by [the hosted review](OWNER_PILOT_HOSTED_REVIEW.md). Keep all credentials private, all live environment/database gates off, Telegram webhook configuration intact, private admin access closed and the approved tester restrictions active. No paid-plan upgrade, public proxy or new infrastructure is part of this procedure.
 
@@ -53,4 +53,4 @@ Target only the Postgres service and retained `tindiovault_staging` database in 
 
 If application rollout fails after successful migration, retain the additive schema and keep live gates off. Prefer a forward fix. Reverting application code requires its own reviewed fallback with hosted admin still closed; no automatic down migration or restoration over the existing database. A snapshot restoration is a separate recovery decision into a new target, never an implicit destructive rollback.
 
-The transactional execution path is now demonstrated on disposable PostgreSQL; S01 remains pending for actual hosted execution until maintenance, recoverable snapshot, private runner, migration and rollout are authorized and verified. Hosted migration, Railway deployment and real commercial sale have not occurred in this work.
+The transactional execution path was first demonstrated on disposable PostgreSQL. The owner subsequently approved and completed the recoverable snapshot, private runner, writer maintenance, hosted migration and mock rollout; see the execution evidence above. S01's hosted execution is verified for this upgrade. A real commercial sale and broader operational closure remain outside this execution.
