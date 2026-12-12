@@ -2,7 +2,16 @@
 
 ## Latest runtime exception — 2026-12-12
 
-After the preparation below, the owner explicitly approved the [private one-sale activation](OWNER_PILOT_ACTIVATION_2026-12-12.md), ending at 13:04:45 Asia/Shanghai. A real hosted HTTP sync imported 65 products; only the selected Claude SKU was authorized/published at 78 XTR, with all 64 other real products inactive. The correct invoice was shown on the owner's device, but Stars funding failed before payment; the latest recorded state was `AWAITING_PAYMENT`, zero verified charges and zero supplier attempts. This does not prove supplier write/idempotency/debit/delivery guarantees. Defaults stay live-off, public sales remain closed and Telegram ledger reads remain disabled.
+After the preparation below, the owner approved and completed the [private one-sale pilot](OWNER_PILOT_ACTIVATION_2026-12-12.md). Initial Stars funding failed; after separate funding and a bounded reopening, the selected Claude SKU/unit completed at 78 XTR. At 14:09 Asia/Shanghai, actual evidence established one verified Telegram charge, one dispatched durable outbox, one supplier attempt/reference, recorded realized cost USD 0.75, encrypted delivery, owner retrieval and one permanent grant. The owner also confirmed the Mini App Delivered view. Both database transaction switches were closed at 14:11; two older unpaid invoices remain expired. Defaults stay live-off, public sales remain closed and Telegram ledger reads remain disabled.
+
+| Topic | Actual paid-pilot evidence | Remaining unverified behavior |
+|---|---|---|
+| Purchase and delivery | **LIVE_PILOT_VERIFIED:** one authorized SKU/unit purchased after verified payment; fulfilled delivery privately revealed to owner | Other products, manual delivery modes, product usability after redemption and broader customer/device coverage |
+| Cost and settlement | **LIVE_PILOT_VERIFIED:** realized supplier cost recorded as USD 0.75; customer charge 78 XTR | Independent net supplier wallet debit/fees and Stars payout/withdrawal; no ledger query performed |
+| Idempotency and recovery | **LIVE_PILOT_VERIFIED:** exactly one charge, attempt and permanent grant; existing mocked/disposable concurrency tests retained | This successful sale does not exercise real duplicate POST retention, ambiguous timeout, refund or crash recovery |
+| Restart catalog freshness | **LIVE_OBSERVED:** cold-cache 304 rejected, checkout blocked, later complete scheduled snapshot accepted (64 products) | Supplier conditional-response behavior and restart recovery delay; no acceptance of an unverified snapshot |
+
+The following preparation table is historical evidence from before activation; its pending/write-unexercised statements are superseded only to the limited extent described above. Documented guarantees, mocked tests and one successful live transaction remain distinct categories.
 
 ## Preparation evidence — 2026-12-12, before activation
 
