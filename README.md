@@ -15,7 +15,9 @@ The [base MVP automation and notification release](docs/production/MVP_AUTOMATIO
 
 **Public sales are enabled following the owner's explicit authorization on 2026-12-12.** [Activation verification](docs/production/PUBLIC_SALES_ACTIVATION_2026-12-12.md) records the audited database change at 20:52 Asia/Shanghai, both runtime financial gates, fresh balance/Worker checks and enabled storefront purchase controls. Per-order funding and stock checks remain enforced; listings do not guarantee wallet coverage. Public admin, Telegram ledger reads and incoming supplier webhooks remain disabled. No new purchase was made during activation, and no credentials, schema or template defaults changed.
 
-The [bot category update](docs/production/BOT_PRODUCT_GROUPS_AND_TELEGRAM_SPACES_2026-12-12.md) is now deployed on Web at `973122d`; Worker remains at `6138ae3`. Send `/start` → Products or `/products` for two-column product-family browsing, variant lists and stock/price filters. All 278 automated tests and four CI jobs passed. Updates/community links are optional and hidden until configured; no public channel publisher is enabled.
+The [bot category release](docs/production/BOT_PRODUCT_GROUPS_AND_TELEGRAM_SPACES_2026-12-12.md) at `973122d` added two-column product-family browsing, variant lists and stock/price filters, with 278 tests and four CI jobs passing. Updates/community links are optional and hidden until configured; no public channel publisher is enabled.
+
+Web now runs the approved [left-aligned numbered product list](docs/production/BOT_LEFT_ALIGNED_LIST_VERIFICATION_2026-12-13.md) at `cc75c9e`; Worker remains at `6138ae3`. Product names/prices/stock appear in the message, with centered numbered selection and navigation buttons. All 280 tests and four implementation CI jobs passed; sales remain enabled. Send `/start` → Products → a category to see the current layout.
 
 ## Documentation
 

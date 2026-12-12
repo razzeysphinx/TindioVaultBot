@@ -368,7 +368,7 @@ describe("grammY Bot commands and Stars payment handlers", () => {
     const second = calls.at(-1)?.payload;
     expect(String(second?.text)).toContain("Results for “NeedleFixture”");
     expect(String(second?.text)).toContain("Page 2 of 2");
-    expect(JSON.stringify(second?.reply_markup)).not.toContain("JetBrains");
+    expect(String(second?.text)).not.toContain("JetBrains");
     await bot.handleUpdate(message(812, "/support"));
     await bot.handleUpdate(message(813, "/cancel"));
     await bot.handleUpdate(message(814, "Do not create a ticket"));
