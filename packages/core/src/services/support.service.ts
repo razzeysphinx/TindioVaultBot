@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { PrismaClient, TicketCategory, TicketSenderType, TicketStatus } from "@tindiovault/db";
+import { recordAuditLog } from "./audit.service.js";
 
 export async function createSupportTicket(
   prisma: PrismaClient,
@@ -11,8 +12,9 @@ export async function createSupportTicket(
     message: string;
   }
 ) {
+  return prisma.$transaction(async tx => {
   if (params.orderId) {
-    const owned = await prisma.order.findFirst({
+    const owned = await tx.order.findFirst({
       where: { id: params.orderId, userId: params.userId },
       select: { id: true }
     });
@@ -20,7 +22,7 @@ export async function createSupportTicket(
   }
   const ticketNumber = `SUP-${randomBytes(3).toString("hex").toUpperCase()}`;
 
-  return prisma.supportTicket.create({
+  const ticket = await tx.supportTicket.create({
     data: {
       ticketNumber,
       userId: params.userId,
@@ -37,6 +39,10 @@ export async function createSupportTicket(
       }
     },
     include: { messages: true, order: { select: { orderNumber: true } } }
+  });
+  await recordAuditLog(tx, { actorType: "BOT", actorId: params.userId, action: "SUPPORT_TICKET_CREATED", targetType: "SupportTicket", targetId: ticket.id,
+    details: { ticketNumber, category: params.category } });
+  return ticket;
   });
 }
 
@@ -79,6 +85,8 @@ export async function replyToSupportTicket(
       }
     });
 
+    if (params.senderType === "ADMIN") await recordAuditLog(tx, { actorType: "ADMIN", actorId: params.senderId,
+      action: "SUPPORT_REPLY_CREATED", targetType: "TicketMessage", targetId: msg.id, details: { ticketId: params.ticketId } });
     return msg;
   });
 }

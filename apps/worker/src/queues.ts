@@ -6,14 +6,15 @@ import {
   getAdminChatIds,
   getEnv,
   processOrderFulfillment,
-  redactString,
   type AdminAlertPayload
 } from "@tindiovault/core";
-import { getPrisma } from "@tindiovault/db";
+import { getPrisma, type PrismaClient } from "@tindiovault/db";
+import type { NotificationJobData } from "./notification-intents.js";
 
 export const FULFILLMENT_QUEUE_NAME = "tindiovault-fulfillment";
 export const AUTOMATION_QUEUE_NAME = "tindiovault-automation";
 export const SUPPLIER_SYNC_QUEUE_NAME = "tindiovault-supplier-sync";
+export const NOTIFICATION_QUEUE_NAME = "tindiovault-notifications";
 
 export interface FulfillmentJobData {
   type: "fulfill-order" | "reconcile-order";
@@ -26,6 +27,7 @@ export interface AutomationJobData {
     | "stock-lara-changes"
     | "fulfillment-outbox"
     | "delivery-notifications"
+    | "notification-intents"
     | "reconcile-pending-orders"
     | "stranded-order-recovery"
     | "daily-business-report";
@@ -35,14 +37,7 @@ let cachedRedis: Redis | null = null;
 let cachedFulfillmentQueue: Queue<FulfillmentJobData> | null = null;
 let cachedAutomationQueue: Queue<AutomationJobData> | null = null;
 let cachedSupplierSyncQueue: Queue<AutomationJobData> | null = null;
-
-function escapeTelegramHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+let cachedNotificationQueue: Queue<NotificationJobData> | null = null;
 
 export function getRedisConnection(): Redis {
   if (!cachedRedis) {
@@ -82,38 +77,21 @@ export function getSupplierSyncQueue(): Queue<AutomationJobData> {
   return cachedSupplierSyncQueue;
 }
 
-export async function sendTelegramAdminAlert(alert: AdminAlertPayload): Promise<void> {
+export function getNotificationQueue(): Queue<NotificationJobData> {
+  if (!cachedNotificationQueue) cachedNotificationQueue = new Queue<NotificationJobData>(NOTIFICATION_QUEUE_NAME, { connection: getRedisConnection() });
+  return cachedNotificationQueue;
+}
+
+export async function sendTelegramAdminAlert(alert: AdminAlertPayload, db: PrismaClient = getPrisma()): Promise<void> {
   const env = getEnv();
   const chatIds = getAdminChatIds(env);
   if (chatIds.length === 0 || env.BOT_TOKEN.includes("REPLACE_WITH")) {
     return;
   }
 
-  const icon = alert.severity === "URGENT" ? "🚨" : alert.severity === "WARNING" ? "⚠️" : "ℹ️";
-  const safeTitle = escapeTelegramHtml(redactString(alert.title));
-  const safeMessage = escapeTelegramHtml(redactString(alert.message));
-  const text = `${icon} <b>${safeTitle}</b>\n${safeMessage}`;
-
-  for (const chatId of chatIds) {
-    try {
-      await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
-        method: "POST",
-        redirect: "error",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text,
-          parse_mode: "HTML"
-        }),
-        signal: AbortSignal.timeout(5000)
-      });
-    } catch (err) {
-      console.error(
-        "Admin alert send failed:",
-        redactString(err instanceof Error ? err.message : String(err))
-      );
-    }
-  }
+  // Notification failures must never change a committed financial outcome.
+  try { const { recordOperatorAlert } = await import("./notification-intents.js"); await recordOperatorAlert(alert, db); }
+  catch { console.error("OPERATOR_NOTIFICATION_INTENT_FAILED"); }
 }
 
 /**
@@ -151,6 +129,7 @@ export async function closeQueueClients(): Promise<void> {
   await cachedFulfillmentQueue?.close();
   await cachedAutomationQueue?.close();
   await cachedSupplierSyncQueue?.close();
+  await cachedNotificationQueue?.close();
   if (cachedRedis) {
     await cachedRedis.quit();
   }
@@ -158,5 +137,6 @@ export async function closeQueueClients(): Promise<void> {
   cachedAutomationQueue = null;
   cachedSupplierSyncQueue = null;
   cachedRedis = null;
+  cachedNotificationQueue = null;
   closeSharedQuotaRedis();
 }

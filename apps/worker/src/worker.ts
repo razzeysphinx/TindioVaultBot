@@ -13,15 +13,18 @@ import {
 import { getPrisma } from "@tindiovault/db";
 import { withRedisLease } from "./locks.js";
 import { deliverPendingNotifications } from "./notifications.js";
+import { deliverQueuedNotification, drainNotificationIntents, type NotificationJobData } from "./notification-intents.js";
 import { drainFulfillmentOutbox, recoverStrandedPaidOrders } from "./outbox.js";
 import {
   AUTOMATION_QUEUE_NAME,
   FULFILLMENT_QUEUE_NAME,
   SUPPLIER_SYNC_QUEUE_NAME,
+  NOTIFICATION_QUEUE_NAME,
   closeQueueClients,
   getAutomationQueue,
   getRedisConnection,
   getSupplierSyncQueue,
+  getNotificationQueue,
   sendTelegramAdminAlert,
   type AutomationJobData,
   type FulfillmentJobData
@@ -86,7 +89,7 @@ export async function runCatalogSyncJob(): Promise<void> {
 
     if (result.lowSupplierBalanceAlert) {
       await sendTelegramAdminAlert({
-        severity: "URGENT",
+        severity: getEnv().ENABLE_LIVE_PAYMENTS ? "URGENT" : "INFO",
         title: "Low Supplier Balance Alert",
         message: `Supplier balance is $${result.supplierBalanceUsd?.toFixed(2) ?? "0.00"} USD.`
       });
@@ -98,7 +101,7 @@ export async function runCatalogSyncJob(): Promise<void> {
         .map((p) => `${p.sku} (${p.stock} left)`)
         .join(", ");
       await sendTelegramAdminAlert({
-        severity: "WARNING",
+        severity: getEnv().ENABLE_LIVE_PAYMENTS ? "WARNING" : "INFO",
         title: "Low Stock Alert",
         message: `${result.lowStockProducts.length} active SKU(s) low on stock: ${names}`
       });
@@ -173,6 +176,8 @@ export async function startWorkerProcess(): Promise<{ stop: () => Promise<void> 
         await drainFulfillmentOutbox();
       } else if (job.data.type === "delivery-notifications") {
         await deliverPendingNotifications();
+      } else if (job.data.type === "notification-intents") {
+        await drainNotificationIntents();
       } else if (job.data.type === "reconcile-pending-orders") {
         await runReconciliationSweep();
       } else if (job.data.type === "stranded-order-recovery") {
@@ -197,7 +202,10 @@ export async function startWorkerProcess(): Promise<{ stop: () => Promise<void> 
     { connection, concurrency: 1 }
   );
 
-  for(const [name,instance] of [["fulfillment",fulfillmentWorker],["automation",automationWorker],["supplier-sync",supplierSyncWorker]] as const){
+  const notificationWorker = new Worker<NotificationJobData>(NOTIFICATION_QUEUE_NAME,
+    job => deliverQueuedNotification(job.data), { connection, concurrency: 3, limiter: { max: 1, duration: 1100 } });
+
+  for(const [name,instance] of [["fulfillment",fulfillmentWorker],["automation",automationWorker],["supplier-sync",supplierSyncWorker],["notifications",notificationWorker]] as const){
     instance.on("error",()=>console.error(`P08_QUEUE_ERROR queue=${name}`));
     instance.on("failed",()=>console.error(`P08_JOB_FAILED queue=${name}`));
   }
@@ -225,6 +233,8 @@ export async function startWorkerProcess(): Promise<{ stop: () => Promise<void> 
       { every: 15_000 },
       { name: "delivery-notifications", data: { type: "delivery-notifications" } }
     ),
+    automationQueue.upsertJobScheduler("notification-intents-v1", { every: 15_000 },
+      { name: "notification-intents", data: { type: "notification-intents" } }),
     automationQueue.upsertJobScheduler(
       "reconcile-pending-orders-v1",
       { every: 30_000 },
@@ -242,11 +252,11 @@ export async function startWorkerProcess(): Promise<{ stop: () => Promise<void> 
     )
   ]);
 
-  await Promise.all([fulfillmentWorker.waitUntilReady(),automationWorker.waitUntilReady(),supplierSyncWorker.waitUntilReady()]);
+  await Promise.all([fulfillmentWorker.waitUntilReady(),automationWorker.waitUntilReady(),supplierSyncWorker.waitUntilReady(),notificationWorker.waitUntilReady()]);
   let heartbeatBusy=false, monitorBusy=false;
   async function heartbeat(){
     if(heartbeatBusy)return;heartbeatBusy=true;
-    try{if(![fulfillmentWorker,automationWorker,supplierSyncWorker].every(w=>w.isRunning()))throw Error("Worker inactive");await pingSharedQuotaRedis(env.REDIS_URL);await touchWorkerHeartbeat();}
+    try{if(![fulfillmentWorker,automationWorker,supplierSyncWorker,notificationWorker].every(w=>w.isRunning()))throw Error("Worker inactive");await pingSharedQuotaRedis(env.REDIS_URL);await touchWorkerHeartbeat();}
     catch{console.error("P08_HEARTBEAT_FAILED");}finally{heartbeatBusy=false;}
   }
   await heartbeat();
@@ -256,10 +266,12 @@ export async function startWorkerProcess(): Promise<{ stop: () => Promise<void> 
     if(monitorBusy)return;monitorBusy=true;
     void (async()=>{
       try{const health=await readP08OperationalHealth(prisma);
-        if(!health.ok && Date.now()-lastAlert>=300_000){console.warn("P08_OPERATIONAL_ATTENTION",JSON.stringify(health));lastAlert=Date.now();}
-        if(health.ok&&wasUnhealthy)console.log("P08_OPERATIONAL_RECOVERED");
+        const notificationFailures = (await getNotificationQueue().getJobCounts("failed")).failed ?? 0;
+        const pendingRefunds = await prisma.refundRequest.count({ where: { status: { in: ["PENDING", "APPROVED", "FAILED"] } } });
+        if((!health.ok || notificationFailures>0 || pendingRefunds>0) && Date.now()-lastAlert>=300_000){console.warn("P08_OPERATIONAL_ATTENTION",JSON.stringify(health));await sendTelegramAdminAlert({severity:"URGENT",title:"Store needs operator attention",message:`Worker: ${health.worker}; catalog: ${health.catalog}; delayed paid orders: ${health.stalePaidOrders}; review orders: ${health.manualReviewOrders}; uncertain refunds: ${health.uncertainRefunds}; pending refund reviews: ${pendingRefunds}; duplicate payments: ${health.duplicateReviews}; failed notifications: ${notificationFailures}. Use /status and /reviews.`});lastAlert=Date.now();}
+        if(health.ok&&wasUnhealthy){console.log("P08_OPERATIONAL_RECOVERED");await sendTelegramAdminAlert({severity:"INFO",title:"Store operational checks recovered",message:"Worker and catalog checks are healthy again. Use /status to inspect current state."});}
         wasUnhealthy=!health.ok;
-      }catch{if(Date.now()-lastAlert>=300_000){console.error("P08_OPERATIONAL_CHECK_FAILED");lastAlert=Date.now();}wasUnhealthy=true;}
+      }catch{if(Date.now()-lastAlert>=300_000){console.error("P08_OPERATIONAL_CHECK_FAILED");await sendTelegramAdminAlert({severity:"URGENT",title:"Operational checks unavailable",message:"A private runtime check could not complete. New payments fail closed when readiness cannot be verified."});lastAlert=Date.now();}wasUnhealthy=true;}
       finally{monitorBusy=false;}
     })();
   },60_000);
@@ -274,6 +286,7 @@ export async function startWorkerProcess(): Promise<{ stop: () => Promise<void> 
       await fulfillmentWorker.close();
       await automationWorker.close();
       await supplierSyncWorker.close();
+      await notificationWorker.close();
       await closeQueueClients();
       await prisma.$disconnect();
     }

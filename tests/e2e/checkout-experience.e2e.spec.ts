@@ -92,6 +92,8 @@ test(`manual order refresh clears stale held payment and preserves review=${revi
   await openCart(page, review ? "9900556694" : "9900556692", "pending");
   await page.getByRole("button", { name: /^Checkout/ }).click();
   await expect(page.getByText(/Unable to check TV-DELAYED/)).toBeVisible();
+  // Floating notices may cover the header; dismissing one must not alter the hold.
+  await page.getByRole("region", { name: "Notifications" }).getByRole("button", { name: "Dismiss notification" }).click();
   paid = true;
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(page.getByRole("button", { name: "Reveal Key / Delivery" })).toBeVisible();

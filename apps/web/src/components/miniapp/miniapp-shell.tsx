@@ -3,7 +3,6 @@
 import * as React from "react";
 import {
   AlertCircle,
-  CheckCircle2,
   Minus,
   Plus,
   RefreshCw,
@@ -16,7 +15,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { cn, formatXtr } from "@/lib/utils";
+import { formatXtr } from "@/lib/utils";
+import { NotificationToasts, type MiniAppNotice } from "./notification-toasts";
 import { useMiniAppData } from "./use-miniapp-data";
 import { useOrderRefresh } from "./use-order-refresh";
 import { StoreNavigation, type MiniTab } from "./store-navigation";
@@ -56,7 +56,7 @@ export function MiniAppShell() {
   const [tab, setTab] = React.useState<MiniTab>("home");
   const [showProfileModal, setShowProfileModal] = React.useState(false);
   const [banner, setBanner] = React.useState<{ type: "success" | "error"; text: string } | null>(null);
-  const { loading, error, retryConnection, refreshError, refreshCore, invalidateCoreRefresh, apiFetch,
+  const { loading, error, retryConnection, refreshError, dismissRefreshError, refreshCore, invalidateCoreRefresh, apiFetch,
     bootstrap, cart, setCart,
     orders, ordersStatus, refreshOrders, tickets, ticketsStatus, refreshTickets, loadAllData } = useMiniAppData(tab, showProfileModal);
   const pendingCheckout = bootstrap?.pendingCheckout ?? null;
@@ -72,6 +72,7 @@ export function MiniAppShell() {
   const attempt = React.useRef<{ fingerprint: string; key: string } | null>(null);
   const [heldOrder, setHeldOrder] = React.useState<{ id: string; orderNumber: string } | null>(null);
   const [paymentNotice, setPaymentNotice] = React.useState<string | null>(null);
+  const [dismissedPaymentNotice, setDismissedPaymentNotice] = React.useState<string | null>(null);
   const [checkingPayment, setCheckingPayment] = React.useState(false);
   const checkLock = React.useRef(false);
 
@@ -180,6 +181,7 @@ export function MiniAppShell() {
   const checkPayment = React.useCallback(async (order: { id: string; orderNumber: string }, background = false, signal?: AbortSignal) => {
     if (checkLock.current) return;
     checkLock.current = true;
+    if (!background) setDismissedPaymentNotice(null);
     if (!background) setCheckingPayment(true);
     try {
       const { order: current } = await apiFetch<{ order: OrderPaymentStatus }>(`/api/miniapp/orders/${encodeURIComponent(order.id)}/status`, { signal });
@@ -269,6 +271,7 @@ export function MiniAppShell() {
     setBusyAction("checkout");
     setBanner(null);
     setPaymentNotice(null);
+    setDismissedPaymentNotice(null);
     try {
       const fingerprint = reviewKey(review);
       // Same unchanged review uses the same server idempotency key after a preparation error/cancel.
@@ -460,22 +463,13 @@ export function MiniAppShell() {
   }
 
   const currentTermsAccepted = Boolean(bootstrap.user.acceptedTermsAt && bootstrap.user.acceptedTermsVersion === bootstrap.brand.termsVersion);
-  const cartError = banner?.type === "error" && tab === "cart";
-  const bannerElement = banner && (
-    <div role="status" aria-live="polite" className={cn(
-      "flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm",
-      banner.type === "success"
-        ? "border-[var(--status-verified-border)] bg-verified-bg text-verified"
-        : "border-[var(--status-danger-border)] bg-danger-bg text-danger",
-      cartError && "pointer-events-none fixed inset-x-4 bottom-20 z-40 mx-auto max-w-sm shadow-lg"
-    )}>
-      <div className="flex items-center gap-2">
-        {banner.type === "success" ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <AlertCircle className="h-4 w-4 shrink-0" />}
-        <span>{banner.text}</span>
-      </div>
-      <button type="button" onClick={() => setBanner(null)} className={cn("min-h-11 text-xs font-semibold underline", cartError && "pointer-events-auto")}>Dismiss</button>
-    </div>
-  );
+  const notices: MiniAppNotice[] = [];
+  const paymentAction = heldOrder ? { label: checkingPayment ? "Checking…" : "Check payment status", disabled: checkingPayment || busyAction !== null, onClick: () => { void checkPayment(heldOrder); } } : undefined;
+  if (banner) notices.push({ id: "banner", ...banner, onDismiss: () => setBanner(null) });
+  if (paymentNotice && paymentNotice !== dismissedPaymentNotice) notices.push({ id: "payment", type: "info", text: paymentNotice,
+    onDismiss: () => setDismissedPaymentNotice(paymentNotice), action: paymentAction });
+  if (refreshError) notices.push({ id: "refresh", type: "error", text: "Store details could not be refreshed. Your submitted order or request may already have been recorded.",
+    onDismiss: dismissRefreshError, action: { label: "Refresh store details", onClick: () => { void refreshCore(); } } });
 
   return (
     <div className="tg-miniapp-shell tv-store-viewport tv-store-shell bg-canvas text-ink">
@@ -512,10 +506,6 @@ export function MiniAppShell() {
 
       {/* Main Content */}
       <main className="tv-store-main mx-auto max-w-2xl space-y-5 px-4 pt-5">
-        {refreshError && <div role="alert" className="space-y-2 rounded-lg border border-hairline bg-surface p-3 text-sm text-ink-secondary">
-          <p>Store details could not be refreshed. Your submitted order or request may already have been recorded.</p>
-          <Button variant="outline" onClick={() => void refreshCore()}>Refresh store details</Button>
-        </div>}
         {pendingCheckout && !pendingPreviewOrder && !heldOrder && (
           <PendingCheckoutCard
             order={pendingCheckout}
@@ -542,12 +532,6 @@ export function MiniAppShell() {
             onSupport={() => setTab("support")}
           />
         )}
-        {paymentNotice && <div role="status" className="space-y-2 rounded-lg border border-hairline bg-surface p-3 text-sm text-ink-secondary">
-          <p>{paymentNotice}</p>
-          {heldOrder ? <Button variant="outline" disabled={checkingPayment || busyAction !== null} onClick={() => { void checkPayment(heldOrder); }}>{checkingPayment ? "Checking…" : "Check payment status"}</Button>
-            : <Button variant="ghost" size="sm" onClick={() => setPaymentNotice(null)}>Dismiss payment notice</Button>}
-        </div>}
-        {!cartError && bannerElement}
 
         {/* HOME TAB */}
         {tab === "home" && (
@@ -588,7 +572,7 @@ export function MiniAppShell() {
           onUnlink={() => setLinkedOrder(null)} onSubmit={handleCreateTicket} onRefresh={() => void refreshTickets()} />}
       </main>
 
-      {cartError && bannerElement}
+      <NotificationToasts notices={notices} recovery={heldOrder && (!paymentNotice || paymentNotice === dismissedPaymentNotice) ? paymentAction : undefined} />
 
       <StoreNavigation tab={tab} quantity={cart.totalQuantity} onNavigate={setTab} />
 

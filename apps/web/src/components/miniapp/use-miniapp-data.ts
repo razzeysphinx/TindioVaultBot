@@ -46,6 +46,7 @@ export function useMiniAppData(tab: MiniTab, profileOpen: boolean) {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [refreshError, setRefreshError] = React.useState(false);
+  const dismissRefreshError = React.useCallback(() => setRefreshError(false), []);
   const [retryCount, setRetryCount] = React.useState(0);
   const [bootstrap, setBootstrap] = React.useState<MiniAppBootstrap | null>(null);
   const [products, setProducts] = React.useState<MiniAppProduct[]>([]);
@@ -151,7 +152,7 @@ export function useMiniAppData(tab: MiniTab, profileOpen: boolean) {
     await Promise.all([refreshCore(), refreshOrders(background)]);
   }, [refreshCore, refreshOrders]);
 
-  return { initData, loading, error, retryConnection, refreshError, refreshCore, apiFetch,
+  return { initData, loading, error, retryConnection, refreshError, dismissRefreshError, refreshCore, apiFetch,
     invalidateCoreRefresh, bootstrap, setBootstrap, products, setProducts, cart, setCart,
     orders: orders.items, ordersStatus: orders.status, refreshOrders,
     tickets: tickets.items, ticketsStatus: tickets.status, refreshTickets: tickets.refresh,

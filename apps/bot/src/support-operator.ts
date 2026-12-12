@@ -1,6 +1,6 @@
 import type { Bot, Context } from "grammy";
 import type { PrismaClient } from "@tindiovault/db";
-import { getAdminChatIds, getEnv, recordAuditLog, redactString, replyToSupportTicket } from "@tindiovault/core";
+import { getAdminChatIds, getEnv, readP08OperationalHealth, recordAuditLog, redactString, replyToSupportTicket } from "@tindiovault/core";
 
 export function registerSupportOperatorCommands(bot: Bot, db: PrismaClient) {
   async function allowed(ctx: Context) {
@@ -8,6 +8,20 @@ export function registerSupportOperatorCommands(bot: Bot, db: PrismaClient) {
     await ctx.reply("Not authorized.");
     return false;
   }
+  bot.command("status", async ctx => {
+    if (!await allowed(ctx)) return;
+    const health = await readP08OperationalHealth(db), env = getEnv();
+    await ctx.reply(`Store checks: ${health.ok ? "healthy" : "attention required"}\nWorker: ${health.worker}\nCatalog: ${health.catalog}\nDelayed paid orders: ${health.stalePaidOrders}\nOrders needing review: ${health.manualReviewOrders}\nUncertain refunds: ${health.uncertainRefunds}\nDuplicate payments: ${health.duplicateReviews}\nPayment environment gate: ${env.ENABLE_LIVE_PAYMENTS ? "enabled (additional checks required)" : "disabled"}\nSupplier purchase environment gate: ${env.ENABLE_LIVE_SUPPLIER_PURCHASES ? "enabled (additional checks required)" : "disabled"}\nUse /reviews and /tickets.`, { protect_content: true });
+  });
+  bot.command("reviews", async ctx => {
+    if (!await allowed(ctx)) return;
+    const [orders, refunds, duplicates] = await Promise.all([
+      db.order.findMany({ where: { OR: [{ requiresManualReview: true }, { status: { in: ["UNCERTAIN", "FAILED"] } }] }, orderBy: { updatedAt: "asc" }, take: 10, select: { orderNumber: true, status: true } }),
+      db.refundRequest.findMany({ where: { status: { in: ["PENDING", "PROCESSING", "APPROVED", "UNCERTAIN", "FAILED"] } }, orderBy: { createdAt: "asc" }, take: 10, select: { status: true, order: { select: { orderNumber: true } } } }),
+      db.duplicatePaymentReview.count({ where: { resolvedAt: null } })
+    ]);
+    await ctx.reply(`Order reviews (up to 10):\n${orders.map(row => `${row.orderNumber}: ${row.status}`).join("\n") || "None"}\n\nRefund reviews (up to 10):\n${refunds.map(row => `${row.order.orderNumber}: ${row.status}`).join("\n") || "None"}\n\nUnresolved duplicate payments: ${duplicates}\nRead-only view. Use the private admin review process for decisions; uncertain financial requests must not be repeated.`, { protect_content: true });
+  });
   bot.command("tickets", async ctx => {
     if (!await allowed(ctx)) return;
     const rows = await db.supportTicket.findMany({ where: { status: { in: ["OPEN", "IN_PROGRESS"] } }, orderBy: { updatedAt: "asc" }, take: 10,
@@ -34,10 +48,9 @@ export function registerSupportOperatorCommands(bot: Bot, db: PrismaClient) {
       if (!row) { await ctx.reply("Ticket not found."); return; }
       await replyToSupportTicket(db, { ticketId: row.id, senderType: "ADMIN", senderId: `telegram:${ctx.from!.id}`, body, status: command === "ticketclose" ? "RESOLVED" : "IN_PROGRESS" });
       await recordAuditLog(db, { actorType: "BOT", actorId: String(ctx.from!.id), actorRole: "ALLOWLISTED_OPERATOR", action: "SUPPORT_TICKET_REPLIED", targetType: "SupportTicket", targetId: row.id, details: { resolved: command === "ticketclose" } });
-      // The durable reply remains visible in the Mini App if Telegram delivery fails.
-      try { await bot.api.sendMessage(row.user.telegramId, `Support update · ${number}\n\n${redactString(body)}`, { protect_content: true }); }
-      catch { await ctx.reply("Reply saved; Telegram notification failed. The customer can read it in Support.", { protect_content: true }); return; }
-      await ctx.reply(`Reply saved for ${number}.`, { protect_content: true });
+      // The core transaction recorded a durable intent; Worker retries only the
+      // notification, never the ticket action or any financial operation.
+      await ctx.reply(`Reply saved for ${number}. Customer notification queued.`, { protect_content: true });
     });
   }
 }

@@ -981,10 +981,7 @@ export function createTelegramBot(options?: {
         subject: text.slice(0, 80),
         message: text
       });
-      await notifyAdminChats(
-        bot,
-        `🛟 <b>New Support Ticket ${escapeHtml(ticket.ticketNumber)}</b>\nCategory: ${mode.category}\nUser: <code>${escapeHtml(user.telegramId)}</code>`
-      );
+      // Operator notification is durable and shared with Mini App tickets.
       await ctx.reply(
         `✅ Support ticket <code>${escapeHtml(ticket.ticketNumber)}</code> opened. Our team will respond shortly.`,
         { parse_mode: "HTML", reply_markup: buildMainMenuKeyboard() }

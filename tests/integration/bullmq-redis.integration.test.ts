@@ -18,6 +18,7 @@ import {
   acquireSharedSupplierQuota,
   closeSharedQuotaRedis,
   createCheckoutOrder,
+  createSupportTicket,
   createSupplierAdapter,
   getCurrentTermsState,
   getDecryptedDeliveryForCustomer,
@@ -54,7 +55,10 @@ import {
   deliverPendingNotifications,
   dispatchOrderFulfillment,
   drainFulfillmentOutbox,
+  drainNotificationIntents,
   getAutomationQueue,
+  getNotificationQueue,
+  type NotificationJobData,
   getRedisConnection,
   pollStockLaraChanges,
   recoverStrandedPaidOrders,
@@ -127,6 +131,48 @@ describe.skipIf(!(pgReady && redisReady))(
         resetEnvCache();
       } finally {
         globalThis.fetch = originalFetch;
+      }
+    });
+
+    it("retries only a durable support notification through real Redis and suppresses duplicate dispatch", async () => {
+      const previous = { ...process.env }, priorFetch = globalThis.fetch;
+      let ticketId: string | undefined, intentId: string | undefined, jobId: string | undefined;
+      try {
+        Object.assign(process.env, { ADMIN_TELEGRAM_CHAT_IDS: "990008700", BOT_TOKEN: "7123456789:AAH_notification_fixture_token_12345" }); resetEnvCache();
+        let sends = 0, ownEnqueues = 0;
+        globalThis.fetch = (async (url, init) => {
+          expect(new URL(String(url)).hostname).toBe("api.telegram.org");
+          const payload = JSON.parse(String(init?.body));
+          expect(String(payload.chat_id)).toBe("990008700"); expect(payload.protect_content).toBe(true);
+          const own = String(payload.text).includes("Support ticket needs review");
+          if (own) sends++;
+          return new Response(JSON.stringify(own && sends === 1 ? { ok: false, error_code: 429 } : { ok: true, result: { message_id: 700 } }));
+        }) as typeof fetch;
+        const user = await upsertTelegramUser(prisma, { telegramId: "990008701", username: "redis_notice_fixture" });
+        const ticket = await createSupportTicket(prisma, { userId: user.id, category: "GENERAL", subject: "Redis notification fixture", message: "Synthetic support, no financial action" }); ticketId = ticket.id;
+        intentId = (await prisma.auditLog.findFirstOrThrow({ where: { action: "SUPPORT_TICKET_CREATED", targetId: ticket.id } })).id;
+        const queue = getNotificationQueue();
+        const enqueue = async (data: NotificationJobData, id: string) => {
+          if (data.intentId === intentId) { jobId = id; ownEnqueues++; }
+          await queue.add("telegram-notification", data, { jobId: id, attempts: 3, backoff: { type: "exponential", delay: 50 }, removeOnComplete: false });
+        };
+        await Promise.all([drainNotificationIntents(prisma, enqueue), drainNotificationIntents(prisma, enqueue)]);
+        expect(jobId).toBeDefined();
+        const job = (await queue.getJob(jobId!))!;
+        const deadline = Date.now() + 8000;
+        while (await job.getState() !== "completed" && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+        expect(await job.getState()).toBe("completed"); expect(sends).toBe(2);
+        expect(await prisma.auditLog.count({ where: { action: "TELEGRAM_NOTIFICATION_SENT", targetId: intentId } })).toBe(1);
+        const queuedBefore = ownEnqueues;
+        await drainNotificationIntents(prisma, enqueue);
+        expect(ownEnqueues).toBe(queuedBefore);
+        expect(await prisma.paymentTransaction.count({ where: { order: { userId: user.id } } })).toBe(0);
+        expect(await prisma.supplierOrderAttempt.count({ where: { order: { userId: user.id } } })).toBe(0);
+      } finally {
+        if (jobId) await (await getNotificationQueue().getJob(jobId))?.remove();
+        if (intentId) await prisma.auditLog.deleteMany({ where: { OR: [{ id: intentId }, { id: `nack_${intentId}` }, { targetId: intentId }] } });
+        if (ticketId) await prisma.supportTicket.delete({ where: { id: ticketId } });
+        globalThis.fetch = priorFetch; process.env = previous; resetEnvCache();
       }
     });
 

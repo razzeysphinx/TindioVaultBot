@@ -11,6 +11,8 @@ The owner completed the [single-sale private runtime pilot on 2026-12-12](docs/p
 
 The owner subsequently authorized the [public storefront release](docs/production/PUBLIC_STOREFRONT_RELEASE_2026-12-12.md), now deployed on Web and Worker at `933eeca`. Live verification at 18:23 Asia/Shanghai found 63 real supplier products listed, 57 in stock, working catalog/support screens at 390px and 1280px, and Internet admin routes disabled. Supplier test inventory remains hidden. All 236 tests and all four CI jobs passed. **Payments and supplier purchases remain disabled pending the owner's Lara top-up confirmation and fresh readiness checks.** The permanent pilot grant and financial history remain intact. Defaults/templates/CI stay live-off; this is not a permanent activation instruction.
 
+The subsequent [MVP automation and notification release](docs/production/MVP_AUTOMATION_NOTIFICATIONS_2026-12-12.md) adds floating, swipeable/dismissible Mini App notices, durable support notifications and private read-only `/status` and `/reviews` commands. Local verification retains all previous tests, with 255 passing. Financial activation remains on hold; see the release report for build, CI and runtime evidence.
+
 ## Documentation
 
 - [AGENTS.md](./AGENTS.md) — Engineering rules, safety invariants, and verification standards

@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatXtr } from "@/lib/utils";
 import type { MiniAppBootstrap, MiniAppCart, MiniAppCartItem } from "./types";
+import { NotificationToasts } from "./notification-toasts";
 
 function CartQuantityControl({ item, cap, disabled, onQuantity }: {
   item: MiniAppCartItem; cap: number; disabled: boolean;
@@ -110,9 +111,7 @@ function CartQuantityControl({ item, cap, disabled, onQuantity }: {
         <Plus aria-hidden="true" className="h-4 w-4" />
       </Button>
     </div>
-    {error && <div role="alert" className="fixed inset-x-4 bottom-20 z-40 mx-auto max-w-sm rounded-lg border border-[var(--status-danger-border)] bg-danger-bg p-3 text-sm text-danger shadow-lg">
-      {error} <button type="button" className="min-h-11 px-2 font-semibold underline" onClick={() => setError(null)}>Dismiss</button>
-    </div>}
+    <NotificationToasts notices={error ? [{ id: `quantity-${item.id}`, type: "error", text: error, onDismiss: () => setError(null) }] : []} />
   </>;
 }
 

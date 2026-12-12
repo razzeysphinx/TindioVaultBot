@@ -97,9 +97,9 @@ describe("grammY Bot commands and Stars payment handlers", () => {
       const updated = await prisma.supportTicket.findUniqueOrThrow({ where: { id: ticket.id }, include: { messages: true } });
       expect(updated.status).toBe("IN_PROGRESS"); expect(updated.messages).toHaveLength(2);
       expect(updated.messages.find(message => message.senderType === "ADMIN")?.body).toBe("We are checking your order.");
-      const notice = calls.find(call => String(call.payload.chat_id) === "88002");
-      expect(notice?.payload.protect_content).toBe(true);
-      expect(String(notice?.payload.text)).toContain("We are checking your order.");
+      expect(await prisma.auditLog.count({ where: { action: "SUPPORT_REPLY_CREATED" } })).toBe(1);
+      expect(calls.some(call => String(call.payload.chat_id) === "88002")).toBe(false);
+      expect(String(calls.at(-1)?.payload.text)).toContain("Customer notification queued");
       await bot.handleUpdate(supportCommand(`/ticketclose ${ticket.ticketNumber}`, 88001));
       expect((await prisma.supportTicket.findUniqueOrThrow({ where: { id: ticket.id } })).status).toBe("RESOLVED");
     } finally { process.env = previous; resetEnvCache(); }
@@ -115,6 +115,25 @@ describe("grammY Bot commands and Stars payment handlers", () => {
       expect(calls).toHaveLength(2);
       expect(calls.every(call => call.payload.text === "Not authorized.")).toBe(true);
       expect(await prisma.ticketMessage.count({ where: { senderType: "ADMIN" } })).toBe(0);
+    } finally { process.env = previous; resetEnvCache(); }
+  });
+
+  it("offers private read-only operational and review commands without financial side effects", async () => {
+    const previous = { ...process.env };
+    try {
+      Object.assign(process.env, { ADMIN_TELEGRAM_CHAT_IDS: "88001", DISABLE_PUBLIC_ADMIN: "true", ENABLE_LIVE_PAYMENTS: "false", ENABLE_LIVE_SUPPLIER_PURCHASES: "false" }); resetEnvCache();
+      const { bot, calls } = createHarnessBot();
+      await bot.handleUpdate(supportCommand("/status", 88001));
+      await bot.handleUpdate(supportCommand("/reviews", 88001));
+      expect(String(calls[0]?.payload.text)).toContain("Payment environment gate: disabled");
+      expect(String(calls[1]?.payload.text)).toContain("Read-only view");
+      expect(calls.every(call => call.payload.protect_content === true)).toBe(true);
+      await bot.handleUpdate(supportCommand("/status", 88002));
+      await bot.handleUpdate(supportCommand("/reviews", 88001, true));
+      expect(calls.slice(2).every(call => call.payload.text === "Not authorized.")).toBe(true);
+      expect(await prisma.paymentTransaction.count()).toBe(0);
+      expect(await prisma.supplierOrderAttempt.count()).toBe(0);
+      expect(await prisma.refundRequest.count()).toBe(0);
     } finally { process.env = previous; resetEnvCache(); }
   });
 
